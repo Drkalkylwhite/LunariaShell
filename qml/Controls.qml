@@ -11,14 +11,14 @@ Item {
     Column {
         visible: root.styleMode; x: 18; y: 78; spacing: 7
         Repeater {
-            model: ["dynamic","light","frame","dock","motion","osd","hideTaskbar"]
+            model: ["dynamic","light","frame","dock","desktopClock","motion","osd","hideTaskbar"]
             Rectangle {
-                width: 384; height: 43; radius: 21; color: theme.card
-                Icon { x: 16; anchors.verticalCenter: parent.verticalCenter; text: ["palette","light_mode","rounded_corner","dock_to_bottom","animation","volume_up","desktop_windows"][index] }
-                Label { x: 54; anchors.verticalCenter: parent.verticalCenter; text: ["Цвета из обоев","Светлая тема","Рамка экрана","Выдвижная панель Dock","Анимации панелей","Индикатор громкости","Скрыть панель Windows"][index] }
+                width: 384; height: 41; radius: 20; color: theme.card
+                Icon { x: 16; anchors.verticalCenter: parent.verticalCenter; text: ["palette","light_mode","rounded_corner","dock_to_bottom","schedule","animation","volume_up","desktop_windows"][index] }
+                Label { x: 54; anchors.verticalCenter: parent.verticalCenter; text: ["Цвета из обоев","Светлая тема","Рамка экрана","Выдвижная панель Dock","Часы на рабочем столе","Анимации панелей","Индикатор громкости","Скрыть панель Windows"][index] }
                 Rectangle {
                     property bool checked: modelData === "hideTaskbar" ? taskbar.hidden : services.state[modelData]
-                    x: 320; y: 8; width: 48; height: 27; radius: 14
+                    x: 320; y: 7; width: 48; height: 27; radius: 14
                     color: checked ? theme.primary : theme.hover
                     Rectangle {
                         x: parent.checked ? 24 : 5; y: 4; width: 19; height: 19; radius: 10
@@ -60,7 +60,30 @@ Item {
                 }
             }
         }
-        Action { glyph: "wallpaper"; caption: "Выбрать обои Windows"; width: 384; height: 48; base: theme.card; onClicked: { panel.hide(); services.chooseWallpaper() } }
+        Rectangle {
+            width: 384; height: 46; radius: 21; color: theme.card
+            Icon { x: 14; anchors.verticalCenter: parent.verticalCenter; text: "lock"; font.pixelSize: 19; color: theme.tertiary }
+            TextInput {
+                id: pinInput; x: 44; width: 200; anchors.verticalCenter: parent.verticalCenter
+                echoMode: TextInput.Password; color: theme.text; font.pixelSize: 14; clip: true
+                Label {
+                    visible: !pinInput.text && !pinInput.preeditText; anchors.verticalCenter: parent.verticalCenter
+                    color: theme.dim; font.pixelSize: 13
+                    text: systemBridge.hasPin ? "PIN задан · новый PIN" : "PIN экрана блокировки"
+                }
+                onAccepted: { systemBridge.setPin(text); clear() }
+            }
+            Action {
+                x: 254; anchors.verticalCenter: parent.verticalCenter; height: 32; width: 118; base: theme.hover
+                caption: pinInput.text ? "Сохранить" : (systemBridge.hasPin ? "Сбросить" : "Задать")
+                onClicked: {
+                    if (pinInput.text) { systemBridge.setPin(pinInput.text); pinInput.clear() }
+                    else if (systemBridge.hasPin) systemBridge.setPin("")
+                    else pinInput.forceActiveFocus()
+                }
+            }
+        }
+        Action { glyph: "wallpaper"; caption: "Выбрать обои Windows"; width: 384; height: 46; base: theme.card; onClicked: { panel.hide(); services.chooseWallpaper() } }
     }
     Column {
         visible: !root.styleMode; x: 18; y: 78; spacing: 10

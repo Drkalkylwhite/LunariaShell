@@ -16,7 +16,9 @@ class Desktop final : public QObject, public QAbstractNativeEventFilter {
     Q_PROPERTY(int selected READ selected NOTIFY windowsChanged)
     Q_PROPERTY(QVariantMap stats READ stats NOTIFY statsChanged)
     Q_PROPERTY(QVariantList audioApps READ audioApps NOTIFY audioAppsChanged)
+    Q_PROPERTY(QVariantList audioDevices READ audioDevices NOTIFY audioAppsChanged)
     Q_PROPERTY(bool keepAwake READ keepAwake WRITE setKeepAwake NOTIFY statsChanged)
+    Q_PROPERTY(bool hasPin READ hasPin NOTIFY pinChanged)
     Q_PROPERTY(bool preview READ preview CONSTANT)
 public:
     explicit Desktop(bool preview);
@@ -28,8 +30,10 @@ public:
     int selected() const { return current; }
     QVariantMap stats() const { return metrics; }
     QVariantList audioApps() const { return sessions; }
+    QVariantList audioDevices() const { return devices; }
     bool keepAwake() const { return telemetry.keepAwake(); }
     void setKeepAwake(bool enabled);
+    bool hasPin() const;
     bool preview() const { return demo; }
     Q_INVOKABLE QString icon(int index) const { return QString::number(quintptr(handles.value(index))); }
     Tiling tiling;
@@ -44,9 +48,13 @@ public:
     Q_INVOKABLE void focusPanel(QQuickWindow *window) const;
     Q_INVOKABLE void volume(int value);
     Q_INVOKABLE void mute();
+    Q_INVOKABLE void setBrightness(int value);
     Q_INVOKABLE void refreshAudio();
     Q_INVOKABLE void setAppVolume(const QString &id, int value);
     Q_INVOKABLE void toggleAppMute(const QString &id);
+    Q_INVOKABLE void sendToBottom(QQuickWindow *window) const;
+    Q_INVOKABLE bool verifyUnlock(const QString &secret) const;
+    Q_INVOKABLE void setPin(const QString &pin);
     Q_INVOKABLE void settings(const QString &page);
     Q_INVOKABLE void lock();
     static bool test();
@@ -54,6 +62,8 @@ signals:
     void windowsChanged();
     void statsChanged();
     void audioAppsChanged();
+    void pinChanged();
+    void brightnessChanged();
     void toggle(QString page);
     void dismiss();
     void fullscreen(bool active);
@@ -75,7 +85,7 @@ private:
     QString activeTitle;
     int current = -1;
     QVariantMap metrics;
-    QVariantList sessions;
+    QVariantList sessions, devices;
     Telemetry telemetry;
     QString cpuBrand;
     int cpuThreads = 0;

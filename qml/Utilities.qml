@@ -3,6 +3,8 @@ import QtQuick
 Item {
     id: root
     readonly property bool awake: !!bar.stats.keepAwake
+    readonly property bool hasBrightness: (bar.stats.brightness ?? -1) >= 0
+    readonly property int panelHeight: hasBrightness ? 472 : 416
 
     Column {
         x: 20; y: 18; width: parent.width - 40; spacing: 12
@@ -62,13 +64,39 @@ Item {
             }
         }
 
-        // Capture actions (Snipping / Screen Record)
+        // Brightness slider (DDC/CI physical monitor brightness)
+        Rectangle {
+            visible: root.hasBrightness
+            width: parent.width; height: 46; radius: 18; color: theme.card
+            Icon { x: 14; anchors.verticalCenter: parent.verticalCenter; text: "brightness_medium"; font.pixelSize: 20; color: theme.tertiary }
+            Rectangle {
+                x: 46; anchors.verticalCenter: parent.verticalCenter
+                width: parent.width - 102; height: 14; radius: 7; color: theme.hover
+                Rectangle {
+                    width: parent.width * Math.max(0, bar.stats.brightness ?? 0) / 100
+                    height: parent.height; radius: 7; color: theme.tertiary
+                    Behavior on width { Motion { kind: Motion.Fast } }
+                }
+                MouseArea {
+                    anchors.fill: parent; cursorShape: Qt.PointingHandCursor
+                    onPressed: mouse => systemBridge.setBrightness(Math.round(100 * mouse.x / width))
+                    onPositionChanged: mouse => { if (pressed) systemBridge.setBrightness(Math.round(100 * mouse.x / width)) }
+                }
+            }
+            Label {
+                anchors.right: parent.right; anchors.rightMargin: 14; anchors.verticalCenter: parent.verticalCenter
+                font.pixelSize: 13; font.weight: Font.DemiBold; color: theme.tertiary
+                text: Math.max(0, bar.stats.brightness ?? 0) + "%"
+            }
+        }
+
+        // Capture actions (Custom Caelestia Snipping Overlay / Screen Record)
         Row {
             width: parent.width; spacing: 8
             Action {
                 width: (parent.width - 8) / 2; height: 48; base: theme.card
                 glyph: "crop"; caption: "Снимок области"; ink: theme.secondary
-                onClicked: { panel.hide(); services.shortcut("snip") }
+                onClicked: { panel.hide(); captureBridge.begin() }
             }
             Action {
                 width: (parent.width - 8) / 2; height: 48; base: theme.card

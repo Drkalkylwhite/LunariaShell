@@ -10,8 +10,11 @@ public:
 
     void sampleInto(QVariantMap &metrics, bool demo);
     QVariantList audioSessions(bool demo) const;
+    QVariantList audioDevices(bool demo) const;
     bool setSessionVolume(const QString &id, int percent) const;
     bool toggleSessionMute(const QString &id) const;
+    int readBrightness(bool demo) const;
+    bool setBrightness(int percent) const;
     void setKeepAwake(bool enabled);
     bool keepAwake() const { return awake; }
     static bool test();

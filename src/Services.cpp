@@ -18,9 +18,11 @@
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
 #include <wrl/client.h>
+#include <QRegularExpression>
 #include <array>
+#include <cmath>
 
-QVariantMap readTrack(const QString &,const QVariantMap &);
+QVariantMap readTrack(const QString &,const QVariantMap &,const QString &);
 
 namespace {
 struct KeyStep { WORD vk; bool up; };
@@ -189,8 +191,11 @@ QImage Icons::requestImage(const QString &id, QSize *size, const QSize &) {
 
 Services::Services(bool preview)
     : prefs(QSettings::IniFormat,QSettings::UserScope,"CaelestiaWin","Shell"), demo(preview) {
-    for (const auto key : {"frame","dock","dynamic","motion","osd","banners"})
+    for (const auto key : {"frame","dock","dynamic","motion","osd","banners","desktopClock"})
         state[key] = preview || prefs.value(key,true).toBool();
+    specBands.reserve(Spectrum::kBands);
+    for (int i = 0; i < Spectrum::kBands; ++i)
+        specBands << (preview ? (0.18 + 0.35 * std::abs(std::sin(i * 0.42))) : 0.0);
     state["user"] = preview ? QStringLiteral("Caelestia") : qEnvironmentVariable("USERNAME","Windows");
     state["light"] = !preview && prefs.value("light",false).toBool();
     state["scheme"] = preview ? QStringLiteral("dynamic") : prefs.value("scheme","dynamic").toString();
@@ -221,14 +226,19 @@ Services::Services(bool preview)
     connect(&track,&QFutureWatcher<QVariantMap>::finished,this,[this] {
         auto latest = track.result();
         if (latest != media) {
-            if (mediaInitialized && !latest.value("title").toString().isEmpty() && latest.value("title") != media.value("title"))
-                emit notice("Музыка · " + latest.value("title").toString());
+            const auto newTitle = latest.value("title").toString();
+            const auto newArtist = latest.value("artist").toString();
+            if (mediaInitialized && !newTitle.isEmpty() && newTitle != media.value("title").toString())
+                emit notice("Музыка · " + newTitle);
             media = latest;
             emit mediaChanged();
+            fetchLyrics(newTitle, newArtist);
         }
         mediaInitialized = true;
     });
     connect(&meter,&QTimer::timeout,this,[this] {
+        specBands = fft.bands();
+        emit spectrumChanged();
         peak = soundLevel();
         emit peakChanged();
     });
@@ -267,6 +277,9 @@ void Services::update() {
     if (path != lastWallpaper || stamp != modified) {
         modified = stamp;
         lastWallpaper = path;
+        state["wallpaperUrl"] = !path.isEmpty() && QFileInfo::exists(path)
+            ? QUrl::fromLocalFile(path).toString() + "?" + QString::number(stamp)
+            : QString();
         palette();
     }
     if (!demo && !track.isRunning()) play({});
@@ -385,7 +398,7 @@ void Services::setWallpaper(QString path) {
 }
 
 void Services::option(QString key, QVariant value) {
-    if (demo || !QStringList{"frame","dock","dynamic","light","motion","osd","banners","city"}.contains(key)) return;
+    if (demo || !QStringList{"frame","dock","dynamic","light","motion","osd","banners","desktopClock","city"}.contains(key)) return;
     state[key] = value;
     prefs.setValue(key,value);
     if (key == "dynamic" || key == "light") palette();
@@ -500,12 +513,76 @@ void Services::play(QString command) {
         if (!command.isEmpty()) QTimer::singleShot(150,this,[this,command]{ play(command); });
         return;
     }
-    track.setFuture(QtConcurrent::run(readTrack,command,media));
+    track.setFuture(QtConcurrent::run(readTrack,command,media,activePlayerId));
+}
+
+void Services::selectPlayer(QString id) {
+    if (demo) return;
+    activePlayerId = id;
+    play({});
 }
 
 void Services::listen(bool enabled) {
-    if (enabled && !demo) meter.start(50);
-    else meter.stop();
+    if (enabled && !demo) {
+        fft.setActive(true);
+        meter.start(35);
+    } else {
+        meter.stop();
+        fft.setActive(false);
+    }
+}
+
+void Services::fetchLyrics(const QString &title, const QString &artist) {
+    if (demo) return;
+    const auto key = title.trimmed() + "|" + artist.trimmed();
+    if (key == lastLyricsKey) return;
+    lastLyricsKey = key;
+    ++lyricsGen;
+    lyrics.clear();
+    if (title.trimmed().isEmpty()) {
+        emit lyricsChanged();
+        return;
+    }
+    lyrics["status"] = "Поиск текста…";
+    emit lyricsChanged();
+    QUrl url("https://lrclib.net/api/get");
+    QUrlQuery q;
+    q.addQueryItem("track_name", title.trimmed());
+    if (!artist.trimmed().isEmpty()) q.addQueryItem("artist_name", artist.trimmed());
+    url.setQuery(q);
+    QNetworkRequest req(url);
+    req.setTransferTimeout(8000);
+    req.setRawHeader("User-Agent", "LunariaShell/0.5 (Windows)");
+    const int token = lyricsGen;
+    auto reply = network.get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, token] {
+        reply->deleteLater();
+        if (token != lyricsGen) return;
+        const auto data = QJsonDocument::fromJson(reply->readAll()).toVariant().toMap();
+        QVariantList lines;
+        const auto synced = data["syncedLyrics"].toString();
+        if (!synced.isEmpty()) {
+            static const QRegularExpression rx(R"(\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*))");
+            for (const auto &rawLine : synced.split('\n')) {
+                auto m = rx.match(rawLine);
+                if (!m.hasMatch()) continue;
+                const double sec = m.captured(1).toInt() * 60.0 + m.captured(2).toDouble();
+                const auto text = m.captured(3).trimmed();
+                if (!text.isEmpty()) lines << QVariantMap{{"time", sec}, {"text", text}};
+            }
+            lyrics["synced"] = true;
+        } else {
+            const auto plain = data["plainLyrics"].toString();
+            for (const auto &rawLine : plain.split('\n')) {
+                const auto text = rawLine.trimmed();
+                if (!text.isEmpty()) lines << QVariantMap{{"time", -1.0}, {"text", text}};
+            }
+            lyrics["synced"] = false;
+        }
+        lyrics["lines"] = lines;
+        lyrics["status"] = lines.isEmpty() ? "Текст не найден" : "";
+        emit lyricsChanged();
+    });
 }
 
 void Services::session(QString command) {

@@ -24,6 +24,7 @@ Window {
         readonly property color danger: services.state.danger
     }
     property bool fullscreen: false
+    property bool locked: false
     property int lastBattery: systemBridge.stats.battery ?? -1
     property int lastVolume: systemBridge.stats.volume ?? -1
     property string lastNetwork: systemBridge.stats.network || ""
@@ -68,8 +69,15 @@ Window {
         function onFailed(reason) { bar.addEvent(reason) }
     }
     Edges { id: edges }
+    DesktopClock { id: desktopClock }
+    CaptureOverlay { id: captureOverlay }
+    LockScreen { id: lockScreen }
     Connections {
         target: services
+        function onNotice(text) { bar.addEvent(text) }
+    }
+    Connections {
+        target: captureBridge
         function onNotice(text) { bar.addEvent(text) }
     }
     property date now: new Date()
@@ -78,7 +86,14 @@ Window {
     readonly property string net: stats.network || "wifi_off"
     Timer { interval: 1000; repeat: true; running: true; onTriggered: bar.now = new Date() }
 
+    function lockShell() {
+        panel.hide()
+        locked = true
+    }
     function showPage(name) {
+        if (locked) return
+        if (name === "capture") { panel.hide(); captureBridge.begin(); return }
+        if (name === "lock") { lockShell(); return }
         if (panel.visible && panel.page === name && !closing.running) { panel.dismiss(); return }
         closing.stop()
         hoverGrace.stop()
@@ -119,7 +134,7 @@ Window {
         function onStatsChanged() {
             const v = systemBridge.stats.volume
             if (bar.lastVolume >= 0 && v !== bar.lastVolume && services.state.osd && !panel.visible)
-                edges.osd()
+                edges.osd("volume")
             bar.lastVolume = v
             const battery = systemBridge.stats.battery
             if (bar.lastBattery > 20 && battery >= 0 && battery <= 20)
@@ -130,6 +145,9 @@ Window {
                 bar.addEvent(net ? "Активный адаптер · " + net.toUpperCase() : "Сетевой адаптер отключён")
                 bar.lastNetwork = net
             }
+        }
+        function onBrightnessChanged() {
+            if (services.state.osd && !panel.visible) edges.osd("brightness")
         }
     }
 
@@ -305,7 +323,7 @@ Window {
             page === "windows" || page === "controls" || page === "style" ? 420 : 360
         // Keep the OS window geometry constant while topSheet tabs animate on GPU to avoid DWM swapchain jitter.
         width: topSheet ? topMaxWidth : Math.min(Screen.width - bar.width, contentWidth + 40)
-        height: topSheet ? topMaxHeight : Math.min(bar.height, page==="session" ? sessionMenu.pending ? 208 : 620 : page === "utilities" ? 416 : rightSide ? bar.height : page==="tray" ? 540 : page === "dock" ? 84 : page === "style" ? 598 : page === "controls" ? 510 : page === "apps" ? launcher.panelHeight : page === "windows" ? 530 : audioView.panelHeight)
+        height: topSheet ? topMaxHeight : Math.min(bar.height, page==="session" ? sessionMenu.pending ? 208 : 620 : page === "utilities" ? utilitiesView.panelHeight : rightSide ? bar.height : page==="tray" ? 540 : page === "dock" ? 84 : page === "style" ? 682 : page === "controls" ? 510 : page === "apps" ? launcher.panelHeight : page === "windows" ? 530 : audioView.panelHeight)
         Behavior on height { enabled: (panel.page==="apps" || panel.page==="audio") && panel.ready && panel.visible; Motion {} }
         x: rightSide ? Screen.width-width : centered ? Math.round((Screen.width - width + bar.width) / 2) : bar.x + bar.width
         y: bar.y + (page==="notifications" || topSheet ? 0 : page === "windows" || page==="session" ? Math.round((bar.height-height)/2) : bar.height-height)

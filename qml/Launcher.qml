@@ -14,7 +14,8 @@ Item {
         { kind: "cmd", id: "wallmode", glyph: "wallpaper", name: "Обои (галерея)", folder: "Выбрать обои прямо в лаунчере (> обои)" },
         { kind: "cmd", id: "thememode", glyph: "palette", name: "Цветовые схемы", folder: "Catppuccin, Rosé Pine, Gruvbox, Nord, Tokyo Night (> тема)" },
         { kind: "cmd", id: "utilities", glyph: "widgets", name: "Утилиты", folder: "Не усыплять экран, снимок, запись и быстрые тогглы" },
-        { kind: "cmd", id: "snip", glyph: "crop", name: "Снимок области", folder: "Открыть инструмент выделения области экрана" },
+        { kind: "cmd", id: "snip", glyph: "crop", name: "Снимок области", folder: "Оверлей выделения и аннотаций (Ctrl+Alt+S)" },
+        { kind: "cmd", id: "clock", glyph: "schedule", name: services.state.desktopClock ? "Скрыть часы на столе" : "Показать часы на столе", folder: "Переключить виджет часов на рабочем столе" },
         { kind: "cmd", id: "awake", glyph: "coffee", name: bar.stats.keepAwake ? "Разрешить сон экрана" : "Не усыплять экран", folder: "Переключить режим бодрствования (Idle Inhibit)" },
         { kind: "cmd", id: "dash", glyph: "dashboard", name: "Обзор", folder: "Открыть панель Dashboard" },
         { kind: "cmd", id: "music", glyph: "queue_music", name: "Музыка", folder: "Открыть вкладку плеера" },
@@ -27,7 +28,8 @@ Item {
         { kind: "cmd", id: "style", glyph: "tune", name: "Оформление", folder: "Тема, обои и параметры оболочки" },
         { kind: "cmd", id: "light", glyph: services.state.light ? "dark_mode" : "light_mode", name: services.state.light ? "Тёмная тема" : "Светлая тема", folder: "Переключить светлую / тёмную тему" },
         { kind: "cmd", id: "taskbar", glyph: "desktop_windows", name: taskbar.hidden ? "Показать панель Windows" : "Скрыть панель Windows", folder: "Переключить скрытие штатной панели" },
-        { kind: "cmd", id: "lock", glyph: "lock", name: "Блокировка", folder: "Заблокировать компьютер" },
+        { kind: "cmd", id: "lock", glyph: "lock", name: "Экран блокировки Caelestia", folder: "Заблокировать доступ поверх рабочего стола (Ctrl+Alt+L)" },
+        { kind: "cmd", id: "winlock", glyph: "shield_lock", name: "Системная блокировка Windows", folder: "Стандартный экран блокировки (Win+L)" },
         { kind: "cmd", id: "session", glyph: "power_settings_new", name: "Меню питания", folder: "Выход, выключение, перезапуск" }
     ]
 
@@ -88,9 +90,11 @@ Item {
             if (item.id === "thememode") { query.text = "> тема "; query.cursorPosition = query.text.length; return }
             if (item.id === "light") { services.option("light", !services.state.light); panel.dismiss() }
             else if (item.id === "awake") { systemBridge.keepAwake = !bar.stats.keepAwake; panel.dismiss() }
-            else if (item.id === "snip") { panel.hide(); services.shortcut("snip") }
+            else if (item.id === "clock") { services.option("desktopClock", !services.state.desktopClock); panel.dismiss() }
+            else if (item.id === "snip") { panel.hide(); captureBridge.begin() }
             else if (item.id === "taskbar") { taskbar.hidden = !taskbar.hidden; panel.dismiss() }
-            else if (item.id === "lock") { panel.hide(); systemBridge.lock() }
+            else if (item.id === "lock") { bar.lockShell() }
+            else if (item.id === "winlock") { panel.hide(); systemBridge.lock() }
             else if (item.id === "tray") bar.openTray()
             else bar.showPage(item.id)
             return

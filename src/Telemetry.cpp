@@ -8,6 +8,9 @@
 #include <mmdeviceapi.h>
 #include <audiopolicy.h>
 #include <endpointvolume.h>
+#include <functiondiscoverykeys_devpkey.h>
+#include <physicalmonitorenumerationapi.h>
+#include <highlevelmonitorconfigurationapi.h>
 #include <wrl/client.h>
 
 #include "Telemetry.h"
@@ -16,6 +19,7 @@
 #include <QStorageInfo>
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
 using Microsoft::WRL::ComPtr;
 
@@ -195,7 +199,80 @@ void Telemetry::sampleInto(QVariantMap &metrics, bool demo) {
     metrics["capsLock"] = !demo && ((GetKeyState(VK_CAPITAL) & 1) != 0);
     metrics["numLock"] = !demo && ((GetKeyState(VK_NUMLOCK) & 1) != 0);
     metrics["keepAwake"] = awake;
+    if (!metrics.contains("brightness")) metrics["brightness"] = readBrightness(demo);
     sampleNetwork(metrics, demo);
+}
+
+QVariantList Telemetry::audioDevices(bool demo) const {
+    if (demo) {
+        return {
+            QVariantMap{{"id", "demo-1"}, {"name", "Динамики (Realtek Audio)"}, {"active", true}},
+            QVariantMap{{"id", "demo-2"}, {"name", "Наушники (USB Audio)"}, {"active", false}},
+        };
+    }
+    QVariantList list;
+    ComPtr<IMMDeviceEnumerator> enumerator;
+    if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator)))) return list;
+    QString defaultId;
+    ComPtr<IMMDevice> defDev;
+    if (SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eRender, eMultimedia, &defDev)) && defDev) {
+        LPWSTR did = nullptr;
+        if (SUCCEEDED(defDev->GetId(&did)) && did) { defaultId = QString::fromWCharArray(did); CoTaskMemFree(did); }
+    }
+    ComPtr<IMMDeviceCollection> col;
+    if (FAILED(enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &col)) || !col) return list;
+    UINT count = 0;
+    col->GetCount(&count);
+    for (UINT i = 0; i < count; ++i) {
+        ComPtr<IMMDevice> dev;
+        if (FAILED(col->Item(i, &dev)) || !dev) continue;
+        LPWSTR rawId = nullptr;
+        if (FAILED(dev->GetId(&rawId)) || !rawId) continue;
+        QString id = QString::fromWCharArray(rawId);
+        CoTaskMemFree(rawId);
+        QString name = id;
+        ComPtr<IPropertyStore> store;
+        if (SUCCEEDED(dev->OpenPropertyStore(STGM_READ, &store)) && store) {
+            PROPVARIANT pv;
+            PropVariantInit(&pv);
+            if (SUCCEEDED(store->GetValue(PKEY_Device_FriendlyName, &pv)) && pv.vt == VT_LPWSTR && pv.pwszVal)
+                name = QString::fromWCharArray(pv.pwszVal);
+            PropVariantClear(&pv);
+        }
+        list << QVariantMap{{"id", id}, {"name", name}, {"active", id == defaultId}};
+    }
+    return list;
+}
+
+int Telemetry::readBrightness(bool demo) const {
+    if (demo) return 78;
+    HMONITOR mon = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    DWORD count = 0;
+    if (!mon || !GetNumberOfPhysicalMonitorsFromHMONITOR(mon, &count) || count == 0) return -1;
+    std::vector<PHYSICAL_MONITOR> mons(count);
+    if (!GetPhysicalMonitorsFromHMONITOR(mon, count, mons.data())) return -1;
+    DWORD mn = 0, cur = 0, mx = 0;
+    int result = -1;
+    if (GetMonitorBrightness(mons[0].hPhysicalMonitor, &mn, &cur, &mx) && mx > mn)
+        result = qBound(0, qRound(100.0 * double(cur - mn) / double(mx - mn)), 100);
+    DestroyPhysicalMonitors(count, mons.data());
+    return result;
+}
+
+bool Telemetry::setBrightness(int percent) const {
+    HMONITOR mon = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    DWORD count = 0;
+    if (!mon || !GetNumberOfPhysicalMonitorsFromHMONITOR(mon, &count) || count == 0) return false;
+    std::vector<PHYSICAL_MONITOR> mons(count);
+    if (!GetPhysicalMonitorsFromHMONITOR(mon, count, mons.data())) return false;
+    DWORD mn = 0, cur = 0, mx = 0;
+    bool ok = false;
+    if (GetMonitorBrightness(mons[0].hPhysicalMonitor, &mn, &cur, &mx) && mx > mn) {
+        const DWORD val = mn + DWORD(qRound(double(mx - mn) * double(qBound(0, percent, 100)) / 100.0));
+        ok = SetMonitorBrightness(mons[0].hPhysicalMonitor, val) != 0;
+    }
+    DestroyPhysicalMonitors(count, mons.data());
+    return ok;
 }
 
 QVariantList Telemetry::audioSessions(bool demo) const {

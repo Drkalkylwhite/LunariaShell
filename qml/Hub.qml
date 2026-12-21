@@ -43,7 +43,7 @@ Item {
     }
     readonly property bool metering: panel.visible && panel.page === "music" && services.state.motion
     onMeteringChanged: services.listen(metering)
-    property var samples: Array(48).fill(0)
+    property bool showLyrics: false
     property var history: [[],[],[]]
     property var netDownHist: Array(48).fill(0)
     property var netUpHist: Array(48).fill(0)
@@ -59,12 +59,6 @@ Item {
         if (b >= 1024 * 1024 * 1024) return (b / (1024 * 1024 * 1024)).toFixed(1) + " ГБ"
         if (b >= 1024 * 1024) return Math.round(b / (1024 * 1024)) + " МБ"
         return Math.round(b / 1024) + " КБ"
-    }
-    Connections {
-        target: services
-        function onPeakChanged() {
-            hub.samples = hub.samples.slice(1).concat([Math.sqrt(services.peak)])
-        }
     }
     Connections {
         target: systemBridge
@@ -148,9 +142,26 @@ Item {
             x: (1-hub.pagePosition)*viewport.stride+(viewport.width-width)/2
             y: 10; width: 930; height: 300
             visible: Math.abs(1-hub.pagePosition)<1
-            Record { x: 18; y: 12; width: 276; height: width; radial: true; samples: hub.samples }
+            // Subtle themed background shapes (analog of Caelestia media/BackgroundShapes.qml)
+            Rectangle { x: -10; y: -6; width: 170; height: 170; radius: 85; color: Qt.alpha(theme.primary, 0.05) }
+            Rectangle { x: 760; y: 150; width: 180; height: 180; radius: 60; rotation: 22; color: Qt.alpha(theme.tertiary, 0.05) }
+            Record { x: 18; y: 12; width: 276; height: width; radial: true; samples: services.spectrum }
             Column {
-                x: 315; width: 300; anchors.verticalCenter: parent.verticalCenter; spacing: 10
+                x: 315; width: 300; anchors.verticalCenter: parent.verticalCenter; spacing: 9
+                // Multi-player GSMTC selector pills when >1 player is active
+                Row {
+                    visible: (hub.track.players || []).length > 1
+                    anchors.horizontalCenter: parent.horizontalCenter; spacing: 6
+                    Repeater {
+                        model: (hub.track.players || []).slice(0, 3)
+                        Action {
+                            required property var modelData
+                            height: 26; caption: modelData.label
+                            chosen: hub.track.sessionId === modelData.id; base: theme.card
+                            onClicked: services.selectPlayer(modelData.id)
+                        }
+                    }
+                }
                 Label {
                     width: parent.width; horizontalAlignment: Text.AlignHCenter; color: theme.primary; font.pixelSize: 21
                     text: hub.track.title || (hub.track.error ? "Нет доступа к плееру" : "Нет воспроизведения")
@@ -194,7 +205,61 @@ Item {
                     Label { anchors.right: parent.right; text: parent.clock(hub.track.duration); color: theme.dim; font.pixelSize: 13 }
                 }
             }
-            Companion { x: 652; width: 258; height: 135; anchors.verticalCenter: parent.verticalCenter }
+            // Right section: toggleable Companion Cat / Synchronized LRCLIB Lyrics
+            Item {
+                x: 642; y: 6; width: 278; height: 288
+                Row {
+                    anchors.right: parent.right; spacing: 6
+                    Action { height: 30; caption: "Котик"; chosen: !hub.showLyrics; base: theme.card; onClicked: hub.showLyrics = false }
+                    Action { height: 30; caption: "Текст"; chosen: hub.showLyrics; base: theme.card; onClicked: hub.showLyrics = true }
+                }
+                Companion {
+                    visible: !hub.showLyrics
+                    x: 10; width: 258; height: 135; anchors.verticalCenter: parent.verticalCenter; anchors.verticalCenterOffset: 14
+                }
+                Rectangle {
+                    visible: hub.showLyrics
+                    y: 40; width: parent.width; height: parent.height - 42; radius: 22; color: theme.card; clip: true
+                    readonly property var lines: services.lyrics.lines || []
+                    readonly property int activeLine: {
+                        if (!services.lyrics.synced || !lines.length) return -1
+                        const pos = hub.track.position || 0
+                        let idx = 0
+                        for (let i = 0; i < lines.length; ++i)
+                            if (lines[i].time <= pos) idx = i
+                        return idx
+                    }
+                    ListView {
+                        id: lyricsView
+                        anchors.fill: parent; anchors.margins: 12
+                        clip: true; spacing: 8
+                        model: parent.lines
+                        currentIndex: Math.max(0, parent.activeLine)
+                        highlightFollowsCurrentItem: true
+                        preferredHighlightBegin: height * 0.35
+                        preferredHighlightEnd: height * 0.55
+                        highlightRangeMode: ListView.ApplyRange
+                        delegate: Label {
+                            required property int index
+                            required property var modelData
+                            readonly property bool current: index === lyricsView.parent.activeLine
+                            width: lyricsView.width
+                            text: modelData.text; wrapMode: Text.Wrap
+                            horizontalAlignment: Text.AlignHCenter
+                            font.pixelSize: current ? 15 : 13
+                            font.weight: current ? Font.DemiBold : Font.Normal
+                            color: current ? theme.primary : theme.dim
+                            opacity: current ? 1 : 0.65
+                        }
+                    }
+                    Label {
+                        visible: parent.lines.length === 0
+                        anchors.centerIn: parent; width: parent.width - 28; wrapMode: Text.Wrap
+                        horizontalAlignment: Text.AlignHCenter; color: theme.dim; font.pixelSize: 13
+                        text: services.lyrics.status || "Запустите трек, чтобы загрузить текст (LRCLIB)"
+                    }
+                }
+            }
         }
         Column {
             x: (2-hub.pagePosition)*viewport.stride+(viewport.width-width)/2

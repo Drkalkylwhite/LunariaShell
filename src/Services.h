@@ -1,4 +1,5 @@
 #pragma once
+#include "Spectrum.h"
 #include <QObject>
 #include <QVariantMap>
 #include <QNetworkAccessManager>
@@ -19,9 +20,11 @@ class Services final : public QObject {
     Q_OBJECT
     Q_PROPERTY(QVariantMap state MEMBER state NOTIFY changed)
     Q_PROPERTY(QVariantMap media MEMBER media NOTIFY mediaChanged)
+    Q_PROPERTY(QVariantMap lyrics MEMBER lyrics NOTIFY lyricsChanged)
     Q_PROPERTY(QVariantMap weather MEMBER weather NOTIFY weatherChanged)
     Q_PROPERTY(QVariantList schemes READ schemes CONSTANT)
     Q_PROPERTY(QVariantList wallpapers READ wallpapers NOTIFY wallpapersChanged)
+    Q_PROPERTY(QVariantList spectrum READ spectrum NOTIFY spectrumChanged)
     Q_PROPERTY(double peak MEMBER peak NOTIFY peakChanged)
 public:
     explicit Services(bool preview);
@@ -29,6 +32,7 @@ public:
     int currentDesktop() const { return state.value("current").toInt(); }
     QVariantList schemes() const;
     QVariantList wallpapers() const { return wallList; }
+    QVariantList spectrum() const { return specBands; }
     Q_INVOKABLE void option(QString key, QVariant value);
     Q_INVOKABLE void setScheme(QString id);
     Q_INVOKABLE void refreshWallpapers();
@@ -38,6 +42,7 @@ public:
     Q_INVOKABLE void workspace(int index);
     Q_INVOKABLE void shortcut(QString name);
     Q_INVOKABLE void play(QString command);
+    Q_INVOKABLE void selectPlayer(QString id);
     Q_INVOKABLE void listen(bool enabled);
     Q_INVOKABLE void forecast(QString city);
     Q_INVOKABLE void session(QString command);
@@ -45,25 +50,30 @@ public:
 signals:
     void changed();
     void mediaChanged();
+    void lyricsChanged();
     void weatherChanged();
     void wallpapersChanged();
+    void spectrumChanged();
     void peakChanged();
     void notice(QString text);
 private:
     void palette();
     void update();
     void pollDesktops();
+    void fetchLyrics(const QString &title, const QString &artist);
     void request(QUrl url, bool geocode, int token);
     QSettings prefs;
     QNetworkAccessManager network;
     QTimer poll, desktopPoll, meter, forecastTimer;
     QFutureWatcher<QVariantMap> track;
-    QVariantMap state, media, weather;
-    QVariantList wallList;
+    QVariantMap state, media, lyrics, weather;
+    QVariantList wallList, specBands;
+    Spectrum fft;
+    QString activePlayerId, lastLyricsKey;
     double peak = 0;
     bool demo, mediaInitialized = false;
     qint64 settleUntil = 0;
-    int generation = 0;
+    int generation = 0, lyricsGen = 0;
     QString lastWallpaper;
     qint64 modified = -1;
 };

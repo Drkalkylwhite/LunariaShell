@@ -10,7 +10,7 @@ Item {
     function choose(i) {
         const action=actions[i]
         if(action==="close") Qt.quit()
-        else if(action==="lock") { panel.hide(); systemBridge.lock() }
+        else if(action==="lock") { bar.lockShell() }
         else {
             label=["Выйти из Windows?","Выключить компьютер?","","Перейти в гибернацию?","Перезагрузить компьютер?"][i]
             pending=action

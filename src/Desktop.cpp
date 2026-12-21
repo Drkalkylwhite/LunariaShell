@@ -1,8 +1,12 @@
 #include "Desktop.h"
+#include "Capture.h"
+#include "Spectrum.h"
 #include <QClipboard>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QEventLoop>
 #include <QGuiApplication>
+#include <QSettings>
 #include <QWindow>
 #include <QImage>
 #include <QDirIterator>
@@ -238,6 +242,8 @@ bool Desktop::attach(QQuickWindow *bar) {
              Hotkey{4, 'P', "Ctrl+Alt+P"},
              Hotkey{5, 'B', "Ctrl+Alt+B"},
              Hotkey{6, 'U', "Ctrl+Alt+U"},
+             Hotkey{7, 'S', "Ctrl+Alt+S"},
+             Hotkey{8, 'L', "Ctrl+Alt+L"},
          }) {
         if (!RegisterHotKey(data.hWnd, hk.id, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, hk.vk))
             qWarning("%s unavailable", hk.label);
@@ -256,7 +262,7 @@ bool Desktop::attach(QQuickWindow *bar) {
 void Desktop::release() {
     if (!data.hWnd) return;
     qApp->removeNativeEventFilter(this);
-    for (int id = 1; id <= 6; ++id) UnregisterHotKey(data.hWnd, id);
+    for (int id = 1; id <= 8; ++id) UnregisterHotKey(data.hWnd, id);
     Shell_NotifyIconW(NIM_DELETE,&tray);
     if (tray.hIcon) DestroyIcon(tray.hIcon);
     if (registered) SHAppBarMessage(ABM_REMOVE, &data);
@@ -289,7 +295,8 @@ bool Desktop::nativeEventFilter(const QByteArray &eventType, void *message, qint
         place();
     } else if (m->message == WM_HOTKEY) {
         static const QMap<WPARAM, QString> pages{
-            {1, "apps"}, {2, "notifications"}, {3, "dash"}, {4, "session"}, {5, "dock"}, {6, "utilities"}
+            {1, "apps"}, {2, "notifications"}, {3, "dash"}, {4, "session"},
+            {5, "dock"}, {6, "utilities"}, {7, "capture"}, {8, "lock"}
         };
         if (pages.contains(m->wParam)) {
             emit toggle(pages.value(m->wParam));
@@ -397,7 +404,79 @@ void Desktop::setKeepAwake(bool enabled) {
 
 void Desktop::refreshAudio() {
     sessions = telemetry.audioSessions(demo);
+    devices = telemetry.audioDevices(demo);
     emit audioAppsChanged();
+}
+
+void Desktop::setBrightness(int value) {
+    value = qBound(0, value, 100);
+    if (demo) {
+        metrics["brightness"] = value;
+        emit statsChanged();
+        emit brightnessChanged();
+        return;
+    }
+    if (telemetry.setBrightness(value)) {
+        metrics["brightness"] = value;
+        emit statsChanged();
+        emit brightnessChanged();
+    }
+}
+
+void Desktop::sendToBottom(QQuickWindow *window) const {
+    if (!window) return;
+    if (auto hwnd = reinterpret_cast<HWND>(window->winId())) {
+        SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING);
+    }
+}
+
+namespace {
+QString pinHash(const QString &pin) {
+    return QString::fromLatin1(
+        QCryptographicHash::hash(("LunariaLock-v1:" + pin).toUtf8(), QCryptographicHash::Sha256).toHex());
+}
+}
+
+bool Desktop::hasPin() const {
+    if (demo) return false;
+    QSettings cfg(QSettings::IniFormat, QSettings::UserScope, "CaelestiaWin", "Shell");
+    return !cfg.value("lockPinHash").toString().isEmpty();
+}
+
+void Desktop::setPin(const QString &pin) {
+    if (demo) return;
+    QSettings cfg(QSettings::IniFormat, QSettings::UserScope, "CaelestiaWin", "Shell");
+    const auto trimmed = pin.trimmed();
+    if (trimmed.isEmpty()) cfg.remove("lockPinHash");
+    else cfg.setValue("lockPinHash", pinHash(trimmed));
+    emit pinChanged();
+}
+
+bool Desktop::verifyUnlock(const QString &secret) const {
+    if (demo) return true;
+    QSettings cfg(QSettings::IniFormat, QSettings::UserScope, "CaelestiaWin", "Shell");
+    const auto savedHash = cfg.value("lockPinHash").toString();
+    if (!savedHash.isEmpty()) {
+        if (pinHash(secret.trimmed()) == savedHash) return true;
+    } else if (secret.isEmpty()) {
+        // When no shell PIN is configured, allow quick unlock so Windows Hello users cannot get locked out.
+        return true;
+    }
+    // Also accept the current local Windows account password via documented LogonUserW.
+    if (!secret.isEmpty()) {
+        wchar_t user[256]{};
+        DWORD len = 256;
+        if (GetUserNameW(user, &len)) {
+            HANDLE token = nullptr;
+            if (LogonUserW(user, L".", reinterpret_cast<LPCWSTR>(secret.utf16()),
+                           LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, &token)) {
+                CloseHandle(token);
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 void Desktop::setAppVolume(const QString &id, int value) {
@@ -520,7 +599,8 @@ bool Desktop::test() {
     qApp->removeNativeEventFilter(&bridge);
     bridge.data.hWnd = nullptr;
     const QStringList expected{"apps", "notifications", "dash", "session", "dock"};
-    return received == expected && Telemetry::test();
+    if (pinHash("1234") == pinHash("4321") || pinHash("1234").size() != 64) return false;
+    return received == expected && Telemetry::test() && Spectrum::test() && Capture::test();
 }
 
 bool Desktop::launch(int index) {

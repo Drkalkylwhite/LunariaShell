@@ -6,7 +6,7 @@ Rectangle {
     readonly property int count: Math.max(1, services.state.count || 1)
     readonly property int active: Math.max(0, Math.min(4, services.state.current ?? 0))
     readonly property int pad: 6
-    readonly property int pillSize: pitch - 4
+    readonly property int pillSize: pitch - 2
 
     width: 40
     height: pitch * 5 + pad * 2
@@ -91,8 +91,8 @@ Rectangle {
                         }
                         // Expressive M3-inspired polygon/clover/star for the active workspace
                         const lobes = [4, 5, 6, 4, 8][variant]
-                        const amp = [0.22, 0.16, 0.14, 0.28, 0.12][variant] * morph
-                        const baseR = 7.4
+                        const amp = [0.20, 0.15, 0.13, 0.25, 0.11][variant] * morph
+                        const baseR = 6.2
                         const steps = 64
                         c.beginPath()
                         for (let i = 0; i <= steps; ++i) {
@@ -151,8 +151,8 @@ Rectangle {
             const goingUp = targetStart < start
             startAnim.stop()
             endAnim.stop()
-            startAnim.factor = goingUp ? 1.0 : 1.55
-            endAnim.factor = goingUp ? 1.55 : 1.0
+            startAnim.factor = goingUp ? 0.78 : 1.24
+            endAnim.factor = goingUp ? 1.24 : 0.78
             startAnim.to = targetStart
             endAnim.to = targetEnd
             startAnim.start()
@@ -160,20 +160,21 @@ Rectangle {
         }
 
         onTargetStartChanged: animateTo()
+        onTargetEndChanged: animateTo()
         Component.onCompleted: {
             start = targetStart
             end = targetEnd
             ready = true
         }
 
-        Motion { id: startAnim; target: trail; property: "start" }
-        Motion { id: endAnim; target: trail; property: "end" }
+        Motion { id: startAnim; target: trail; property: "start"; kind: Motion.Standard }
+        Motion { id: endAnim; target: trail; property: "end"; kind: Motion.Standard }
 
         visible: services.state.current >= 0 && services.state.current < 5
         x: (root.width - width) / 2
         y: Math.min(start, end)
         width: root.pillSize
-        height: Math.max(root.pillSize * 0.85, Math.abs(end - start))
+        height: Math.max(root.pillSize, Math.abs(end - start))
         radius: width / 2
         color: theme.primary
         clip: true

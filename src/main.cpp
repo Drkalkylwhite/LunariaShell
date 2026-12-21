@@ -1,4 +1,5 @@
 #include "Desktop.h"
+#include "Capture.h"
 #include "Services.h"
 #include "Tray.h"
 #include "Taskbar.h"
@@ -71,6 +72,7 @@ int main(int argc, char **argv) {
     Taskbar taskbar(preview || smoke);
     Desktop desktop(preview);
     Services services(preview);
+    Capture capture(preview);
     int qmlWarnings = 0;
     QQmlApplicationEngine engine;
     if (preview || smoke) {
@@ -79,9 +81,11 @@ int main(int argc, char **argv) {
         });
     }
     engine.addImageProvider("windows",new Icons(desktop.shortcuts()));
+    engine.addImageProvider("capture",new CaptureProvider(&capture));
     engine.rootContext()->setContextProperty("taskbar",&taskbar);
     engine.rootContext()->setContextProperty("services",&services);
     engine.rootContext()->setContextProperty("systemBridge", &desktop);
+    engine.rootContext()->setContextProperty("captureBridge", &capture);
     engine.rootContext()->setContextProperty("tiler", &desktop.tiling);
     engine.rootContext()->setContextProperty("trayBridge", &tray);
     engine.rootContext()->setContextProperty("inbox", &inbox);
@@ -134,6 +138,19 @@ int main(int argc, char **argv) {
             }
             if (step == sequence.size()) {
                 test->stop();
+                if (preview) {
+                    if (auto lockWin = bar->findChild<QQuickWindow *>("lockScreen")) {
+                        bar->setProperty("locked", true);
+                        QTimer::singleShot(180, &app, [&, lockWin] {
+                            lockWin->grabWindow().save("lock.png");
+                            bar->setProperty("locked", false);
+                            resizeFrames = panel->property("resizeSteps").toInt();
+                            qInfo() << "Dashboard resize steps" << resizeFrames << "QML warnings" << qmlWarnings;
+                            app.exit(qmlWarnings ? 18 : 0);
+                        });
+                        return;
+                    }
+                }
                 resizeFrames = panel->property("resizeSteps").toInt();
                 qInfo() << "Dashboard resize steps" << resizeFrames << "QML warnings" << qmlWarnings;
                 return app.exit(qmlWarnings ? 18 : 0);

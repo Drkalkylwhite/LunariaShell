@@ -1,27 +1,55 @@
 #include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Media.Control.h>
 #include <winrt/Windows.Media.h>
 #include <winrt/Windows.Storage.Streams.h>
+#include <QVariantList>
 #include <QVariantMap>
 #include <QImage>
 #include <QBuffer>
 #include <QPainter>
 #include <QPainterPath>
 
-QVariantMap readTrack(const QString &command, const QVariantMap &previous) {
+namespace {
+QString cleanAppLabel(const QString &aumid) {
+    QString s = aumid;
+    if (s.contains('!')) s = s.section('!', 0, 0);
+    if (s.contains('\\')) s = s.section('\\', -1);
+    if (s.endsWith(".exe", Qt::CaseInsensitive)) s.chop(4);
+    if (s.contains('.')) s = s.section('.', -1);
+    if (!s.isEmpty()) s[0] = s[0].toUpper();
+    return s.isEmpty() ? QStringLiteral("Плеер") : s;
+}
+}
+
+QVariantMap readTrack(const QString &command, const QVariantMap &previous, const QString &preferredId) {
     using namespace winrt::Windows::Media::Control;
     QVariantMap result;
     try {
         winrt::init_apartment(winrt::apartment_type::multi_threaded);
         struct Apartment { ~Apartment() { winrt::uninit_apartment(); } } apartment;
         auto manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync().get();
-        auto session = manager.GetCurrentSession();
+        auto allSessions = manager.GetSessions();
+        QVariantList players;
+        GlobalSystemMediaTransportControlsSession session{nullptr};
+        for (uint32_t i = 0; i < allSessions.Size(); ++i) {
+            auto s = allSessions.GetAt(i);
+            const auto sid = QString::fromWCharArray(s.SourceAppUserModelId().c_str());
+            const bool isPlaying = s.GetPlaybackInfo().PlaybackStatus() ==
+                GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
+            players << QVariantMap{{"id", sid}, {"label", cleanAppLabel(sid)}, {"playing", isPlaying}};
+            if (!preferredId.isEmpty() && sid == preferredId) session = s;
+        }
+        if (!session) session = manager.GetCurrentSession();
+        if (!session && allSessions.Size() > 0) session = allSessions.GetAt(0);
         if (!session) return {};
         if (command == "play") session.TryTogglePlayPauseAsync().get();
         if (command == "next") session.TrySkipNextAsync().get();
         if (command == "previous") session.TrySkipPreviousAsync().get();
         auto details = session.TryGetMediaPropertiesAsync().get();
         auto line = session.GetTimelineProperties();
+        result["sessionId"] = QString::fromWCharArray(session.SourceAppUserModelId().c_str());
+        result["players"] = players;
         result["title"] = QString::fromWCharArray(details.Title().c_str());
         result["album"] = QString::fromWCharArray(details.AlbumTitle().c_str());
         result["artist"] = QString::fromWCharArray(details.Artist().c_str());
@@ -29,7 +57,8 @@ QVariantMap readTrack(const QString &command, const QVariantMap &previous) {
             GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
         result["position"] = int((line.Position()-line.StartTime()).count()/10000000);
         result["duration"] = int((line.EndTime()-line.StartTime()).count()/10000000);
-        if (previous["title"] == result["title"] && previous["artist"] == result["artist"]) {
+        if (previous["title"] == result["title"] && previous["artist"] == result["artist"] &&
+            previous["sessionId"] == result["sessionId"]) {
             result["cover"] = previous.value("cover");
         } else if (auto thumbnail = details.Thumbnail()) {
             try {
