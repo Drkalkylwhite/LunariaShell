@@ -237,6 +237,7 @@ bool Desktop::attach(QQuickWindow *bar) {
              Hotkey{3, 'D', "Ctrl+Alt+D"},
              Hotkey{4, 'P', "Ctrl+Alt+P"},
              Hotkey{5, 'B', "Ctrl+Alt+B"},
+             Hotkey{6, 'U', "Ctrl+Alt+U"},
          }) {
         if (!RegisterHotKey(data.hWnd, hk.id, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, hk.vk))
             qWarning("%s unavailable", hk.label);
@@ -255,7 +256,7 @@ bool Desktop::attach(QQuickWindow *bar) {
 void Desktop::release() {
     if (!data.hWnd) return;
     qApp->removeNativeEventFilter(this);
-    for (int id = 1; id <= 5; ++id) UnregisterHotKey(data.hWnd, id);
+    for (int id = 1; id <= 6; ++id) UnregisterHotKey(data.hWnd, id);
     Shell_NotifyIconW(NIM_DELETE,&tray);
     if (tray.hIcon) DestroyIcon(tray.hIcon);
     if (registered) SHAppBarMessage(ABM_REMOVE, &data);
@@ -288,7 +289,7 @@ bool Desktop::nativeEventFilter(const QByteArray &eventType, void *message, qint
         place();
     } else if (m->message == WM_HOTKEY) {
         static const QMap<WPARAM, QString> pages{
-            {1, "apps"}, {2, "notifications"}, {3, "dash"}, {4, "session"}, {5, "dock"}
+            {1, "apps"}, {2, "notifications"}, {3, "dash"}, {4, "session"}, {5, "dock"}, {6, "utilities"}
         };
         if (pages.contains(m->wParam)) {
             emit toggle(pages.value(m->wParam));
@@ -383,7 +384,44 @@ void Desktop::sample() {
     metrics["volume"] = audio && SUCCEEDED(audio->GetMasterVolumeLevelScalar(&level)) ? qRound(level * 100) : -1;
     if (audio) audio->GetMute(&muted);
     metrics["muted"] = bool(muted);
+    telemetry.sampleInto(metrics, demo);
     emit statsChanged();
+}
+
+void Desktop::setKeepAwake(bool enabled) {
+    if (demo) { metrics["keepAwake"] = enabled; emit statsChanged(); return; }
+    telemetry.setKeepAwake(enabled);
+    metrics["keepAwake"] = telemetry.keepAwake();
+    emit statsChanged();
+}
+
+void Desktop::refreshAudio() {
+    sessions = telemetry.audioSessions(demo);
+    emit audioAppsChanged();
+}
+
+void Desktop::setAppVolume(const QString &id, int value) {
+    if (demo) {
+        for (auto &row : sessions) {
+            auto map = row.toMap();
+            if (map["id"].toString() == id) { map["volume"] = qBound(0, value, 100); row = map; }
+        }
+        emit audioAppsChanged();
+        return;
+    }
+    if (telemetry.setSessionVolume(id, value)) refreshAudio();
+}
+
+void Desktop::toggleAppMute(const QString &id) {
+    if (demo) {
+        for (auto &row : sessions) {
+            auto map = row.toMap();
+            if (map["id"].toString() == id) { map["muted"] = !map["muted"].toBool(); row = map; }
+        }
+        emit audioAppsChanged();
+        return;
+    }
+    if (telemetry.toggleSessionMute(id)) refreshAudio();
 }
 
 void Desktop::volume(int value) {
@@ -482,7 +520,7 @@ bool Desktop::test() {
     qApp->removeNativeEventFilter(&bridge);
     bridge.data.hWnd = nullptr;
     const QStringList expected{"apps", "notifications", "dash", "session", "dock"};
-    return received == expected;
+    return received == expected && Telemetry::test();
 }
 
 bool Desktop::launch(int index) {

@@ -65,16 +65,40 @@ QList<KeyStep> planWorkspaceSwitch(int current, int target, int count) {
     return out;
 }
 
-void chord(WORD key, bool ctrl = false) {
+void chord(WORD key, bool ctrl = false, bool shift = false, bool alt = false) {
     QList<KeyStep> steps;
     steps.append({VK_LWIN, false});
     if (ctrl) steps.append({VK_CONTROL, false});
+    if (shift) steps.append({VK_SHIFT, false});
+    if (alt) steps.append({VK_MENU, false});
     steps.append({key, false});
     steps.append({key, true});
+    if (alt) steps.append({VK_MENU, true});
+    if (shift) steps.append({VK_SHIFT, true});
     if (ctrl) steps.append({VK_CONTROL, true});
     steps.append({VK_LWIN, true});
     sendSequence(steps);
+    if (shift) sendKey(VK_SHIFT, true);
+    if (alt) sendKey(VK_MENU, true);
 }
+
+struct SchemePreset {
+    const char *id;
+    const char *name;
+    double hue;
+    double chroma;
+    const char *swatch;
+};
+constexpr SchemePreset kSchemes[] = {
+    {"dynamic", "Динамическая (из обоев)", 274, 48, "#b8c4ff"},
+    {"caelestia", "Caelestia", 274, 48, "#b8c4ff"},
+    {"catppuccin", "Catppuccin Mocha", 292, 46, "#cba6f7"},
+    {"rosepine", "Rosé Pine", 352, 44, "#ebbcba"},
+    {"gruvbox", "Gruvbox", 68, 46, "#fabd2f"},
+    {"nord", "Nord Frost", 214, 38, "#88c0d0"},
+    {"tokyo", "Tokyo Night", 252, 52, "#7aa2f7"},
+    {"emerald", "Emerald", 156, 44, "#74d6a8"},
+};
 
 QPair<int,int> desktops() {
     // Read the two GUID blobs without QSettings' QVariant deserialization.
@@ -169,6 +193,7 @@ Services::Services(bool preview)
         state[key] = preview || prefs.value(key,true).toBool();
     state["user"] = preview ? QStringLiteral("Caelestia") : qEnvironmentVariable("USERNAME","Windows");
     state["light"] = !preview && prefs.value("light",false).toBool();
+    state["scheme"] = preview ? QStringLiteral("dynamic") : prefs.value("scheme","dynamic").toString();
     state["city"] = preview ? QStringLiteral("Кавасаки") : prefs.value("city","").toString();
     const auto avatarFile = QFileInfo(prefs.fileName()).dir().filePath("avatar.png");
     state["avatar"] = !preview && QFileInfo::exists(avatarFile)
@@ -250,7 +275,19 @@ void Services::update() {
 void Services::palette() {
     using material_color_utilities::Hct;
     double hue = 274;
-    if (state["dynamic"].toBool() && !lastWallpaper.isEmpty()) {
+    double primaryChroma = 48;
+    const auto schemeId = state.value("scheme", "dynamic").toString();
+    bool useWallpaper = state["dynamic"].toBool() && schemeId == "dynamic";
+    if (!useWallpaper) {
+        for (const auto &p : kSchemes) {
+            if (schemeId == QLatin1String(p.id)) {
+                hue = p.hue;
+                primaryChroma = p.chroma;
+                break;
+            }
+        }
+    }
+    if (useWallpaper && !lastWallpaper.isEmpty()) {
         QImageReader reader(lastWallpaper);
         reader.setScaledSize({72,72});
         auto image = reader.read();
@@ -273,13 +310,78 @@ void Services::palette() {
     state["bg"] = tone(0,9,7,97);
     state["card"] = tone(0,11,13,92);
     state["hover"] = tone(0,16,22,84);
-    state["primary"] = tone(0,48,81,37);
+    state["primary"] = tone(0,primaryChroma,81,37);
     state["secondary"] = tone(-65,31,83,34);
     state["tertiary"] = tone(60,35,81,38);
     state["text"] = tone(0,5,92,12);
     state["dim"] = tone(0,10,72,41);
     state["danger"] = light ? "#af2420" : "#ffb4ab";
     emit changed();
+}
+
+QVariantList Services::schemes() const {
+    QVariantList out;
+    for (const auto &p : kSchemes)
+        out << QVariantMap{{"id", QString::fromLatin1(p.id)}, {"name", QString::fromUtf8(p.name)},
+                           {"swatch", QString::fromLatin1(p.swatch)}};
+    return out;
+}
+
+void Services::setScheme(QString id) {
+    if (demo) return;
+    bool valid = false;
+    for (const auto &p : kSchemes) if (id == QLatin1String(p.id)) valid = true;
+    if (!valid) return;
+    state["scheme"] = id;
+    prefs.setValue("scheme", id);
+    if (id == "dynamic") {
+        state["dynamic"] = true;
+        prefs.setValue("dynamic", true);
+    }
+    palette();
+}
+
+void Services::refreshWallpapers() {
+    QVariantList next;
+    QStringList dirs;
+    if (!lastWallpaper.isEmpty()) {
+        const auto d = QFileInfo(lastWallpaper).absolutePath();
+        if (!d.isEmpty() && !d.contains("Microsoft/Windows/Themes", Qt::CaseInsensitive)) dirs << d;
+    }
+    for (const auto &pic : QStandardPaths::standardLocations(QStandardPaths::PicturesLocation))
+        if (!pic.isEmpty() && !dirs.contains(pic)) dirs << pic;
+    const QStringList filters{"*.jpg", "*.jpeg", "*.png", "*.webp", "*.bmp"};
+    QSet<QString> seen;
+    for (const auto &dirPath : dirs) {
+        QDir dir(dirPath);
+        if (!dir.exists()) continue;
+        const auto entries = dir.entryInfoList(filters, QDir::Files | QDir::Readable, QDir::Time);
+        for (const auto &fi : entries) {
+            const auto p = fi.absoluteFilePath();
+            if (seen.contains(p)) continue;
+            seen.insert(p);
+            next << QVariantMap{{"name", fi.completeBaseName()}, {"path", QDir::toNativeSeparators(p)},
+                                {"url", QUrl::fromLocalFile(p).toString()},
+                                {"active", QFileInfo(lastWallpaper) == fi}};
+            if (next.size() >= 24) break;
+        }
+        if (next.size() >= 24) break;
+    }
+    if (next != wallList) {
+        wallList = next;
+        emit wallpapersChanged();
+    }
+}
+
+void Services::setWallpaper(QString path) {
+    if (demo || path.isEmpty() || !QFileInfo::exists(path)) return;
+    auto native = QDir::toNativeSeparators(path);
+    bool ok = SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0,
+                                    reinterpret_cast<void *>(const_cast<ushort *>(native.utf16())),
+                                    SPIF_UPDATEINIFILE | SPIF_SENDCHANGE);
+    emit notice(ok ? "Обои обновлены" : "Windows не приняла файл обоев");
+    update();
+    refreshWallpapers();
 }
 
 void Services::option(QString key, QVariant value) {
@@ -386,6 +488,9 @@ void Services::shortcut(QString name) {
         if (name == "quick") chord('A');
         if (name == "explorer") chord('E');
         if (name == "tray") chord('B');
+        if (name == "snip") chord('S', false, true, false);
+        if (name == "record") chord('R', false, false, true);
+        if (name == "layout") chord(VK_SPACE);
     });
 }
 

@@ -244,11 +244,25 @@ Window {
                 id: status
                 anchors.centerIn: parent
                 Action {
-                    glyph: bar.speaker; hint: "Звук"; height: 34
+                    height: 30; hint: "Раскладка клавиатуры"
+                    onClicked: services.shortcut("layout")
+                    Label {
+                        anchors.centerIn: parent
+                        text: bar.stats.layout || "RU"
+                        font.pixelSize: 12; font.weight: Font.DemiBold
+                        color: bar.stats.capsLock ? theme.danger : theme.primary
+                    }
+                    Rectangle {
+                        visible: !!bar.stats.capsLock
+                        x: 27; y: 4; width: 6; height: 6; radius: 3; color: theme.danger
+                    }
+                }
+                Action {
+                    glyph: bar.speaker; hint: "Звук и микшер"; height: 34
                     onClicked: bar.showPage("audio")
                     onScrolled: delta => systemBridge.volume(bar.stats.volume + (delta > 0 ? 2 : -2))
                 }
-                Action { height: 34; glyph: bar.net; hint: "Сеть"; ink: theme.secondary; onClicked: bar.showPage("controls") }
+                Action { height: 34; glyph: bar.net; hint: "Сеть и утилиты"; ink: theme.secondary; onClicked: bar.showPage("utilities") }
                 Action { visible: bar.stats.battery >= 0; height: 34; glyph: "battery_full"; hint: "Батарея"; onClicked: systemBridge.settings("batterysaver") }
             }
         }
@@ -258,7 +272,7 @@ Window {
     Window {
         id: panel
         // Track the actual visible page, including transient overlaps during tests.
-        readonly property int visiblePages: [hub, controls, sessionMenu, dockView, launcher, audioView,
+        readonly property int visiblePages: [hub, controls, sessionMenu, utilitiesView, dockView, launcher, audioView,
                                              windowsView, notificationView, trayView].filter(item=>item.visible).length
         objectName: "panel"
         readonly property bool ready: !sheet.running && body.progress === 1
@@ -277,22 +291,22 @@ Window {
             onTriggered: if (panel.hoveredOpen && !bodyHover.hovered && !panel.keepHoverOpen) panel.dismiss()
         }
         readonly property bool topSheet: ["dash","music","weather","resources"].includes(page)
-        readonly property bool rightSide: page==="notifications" || page==="session"
-        property real hubWidth: [879,1000,870,840][hub.selected]
-        property real hubHeight: [518,408,438,496][hub.selected]
+        readonly property bool rightSide: page==="notifications" || page==="session" || page==="utilities"
+        property real hubWidth: [879,1000,896,840][hub.selected]
+        property real hubHeight: [518,408,496,496][hub.selected]
         onHubWidthChanged: if (topSheet && visible && ready) resizeSteps++
         Behavior on hubWidth { enabled: panel.ready && panel.visible && panel.topSheet; Motion { id: wide; kind: Motion.Standard; factor: 0.9 } }
         Behavior on hubHeight { enabled: panel.ready && panel.visible && panel.topSheet; Motion { id: tall; kind: Motion.Standard; factor: 0.9 } }
         readonly property bool centered: topSheet || ["apps","dock"].includes(page)
         readonly property int topMaxWidth: Math.min(Screen.width - bar.width, 1000 + 40)
         readonly property int topMaxHeight: Math.min(bar.height, 518)
-        readonly property int contentWidth: page === "session" ? sessionMenu.pending ? 380 : 112 : rightSide ? 430 : page==="tray" ? 420 : topSheet ? Math.round(hubWidth) : page === "apps" ? 632 :
+        readonly property int contentWidth: page === "session" ? sessionMenu.pending ? 380 : 112 : page === "utilities" ? 360 : rightSide ? 430 : page==="tray" ? 420 : topSheet ? Math.round(hubWidth) : page === "apps" ? 632 :
             page === "dock" ? Math.min(Screen.width-100, 202+Math.min(10,systemBridge.windows.length)*54) :
-            page === "windows" || page === "controls" || page === "style" ? 420 : 340
+            page === "windows" || page === "controls" || page === "style" ? 420 : 360
         // Keep the OS window geometry constant while topSheet tabs animate on GPU to avoid DWM swapchain jitter.
         width: topSheet ? topMaxWidth : Math.min(Screen.width - bar.width, contentWidth + 40)
-        height: topSheet ? topMaxHeight : Math.min(bar.height, page==="session" ? sessionMenu.pending ? 208 : 620 : rightSide ? bar.height : page==="tray" ? 540 : page === "dock" ? 84 : page === "style" ? 550 : page === "controls" ? 510 : page === "apps" ? launcher.panelHeight : page === "windows" ? 530 : 166)
-        Behavior on height { enabled: panel.page==="apps" && panel.ready && panel.visible; Motion {} }
+        height: topSheet ? topMaxHeight : Math.min(bar.height, page==="session" ? sessionMenu.pending ? 208 : 620 : page === "utilities" ? 416 : rightSide ? bar.height : page==="tray" ? 540 : page === "dock" ? 84 : page === "style" ? 598 : page === "controls" ? 510 : page === "apps" ? launcher.panelHeight : page === "windows" ? 530 : audioView.panelHeight)
+        Behavior on height { enabled: (panel.page==="apps" || panel.page==="audio") && panel.ready && panel.visible; Motion {} }
         x: rightSide ? Screen.width-width : centered ? Math.round((Screen.width - width + bar.width) / 2) : bar.x + bar.width
         y: bar.y + (page==="notifications" || topSheet ? 0 : page === "windows" || page==="session" ? Math.round((bar.height-height)/2) : bar.height-height)
         readonly property rect captureRect: topSheet
@@ -393,28 +407,10 @@ Window {
             }
             Controls { id: controls; anchors.fill: parent; visible: panel.page === "controls" || panel.page === "style" }
             Session { id: sessionMenu; anchors.fill: parent; visible: panel.page === "session" }
+            Utilities { id: utilitiesView; anchors.fill: parent; visible: panel.page === "utilities" }
             Dock { id: dockView; anchors.fill: parent; visible: panel.page === "dock" }
             Launcher { id: launcher; anchors.fill: parent; visible: panel.page === "apps" }
-            Column {
-                id: audioView
-                visible: panel.page === "audio"
-                anchors.centerIn: parent; spacing: 10
-                Row {
-                    spacing: 8
-                    Action { glyph: bar.speaker; hint: "Отключить звук"; onClicked: systemBridge.mute() }
-                    Label { width: 190; height: 38; text: bar.stats.volume < 0 ? "Нет устройства" : "Громкость   " + bar.stats.volume + " %" }
-                    Action { glyph: "tune"; hint: "Параметры звука"; onClicked: systemBridge.settings("sound") }
-                }
-                Rectangle {
-                    width: 282; height: 22; radius: 11; color: theme.hover
-                    Rectangle { width: parent.width * Math.max(0,bar.stats.volume)/100; height: parent.height; radius: 11; color: theme.primary }
-                    MouseArea {
-                        anchors.fill: parent
-                        onPressed: mouse => systemBridge.volume(Math.round(100*mouse.x/width))
-                        onPositionChanged: mouse => { if (pressed) systemBridge.volume(Math.round(100*mouse.x/width)) }
-                    }
-                }
-            }
+            AudioPanel { id: audioView; anchors.fill: parent; visible: panel.page === "audio" }
             WindowsPanel { id: windowsView; anchors.fill: parent; visible: panel.page === "windows" }
             Notifications { id: notificationView; anchors.fill: parent; visible: panel.page === "notifications" }
             TrayPanel { id: trayView; anchors.fill: parent; visible: panel.page === "tray" }

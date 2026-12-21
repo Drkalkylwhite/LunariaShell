@@ -7,6 +7,7 @@ add_executable(CaelestiaOnly WIN32 src/NoTaskbar.cpp)
 target_link_libraries(CaelestiaOnly PRIVATE user32 shell32)
 set_property(TARGET CaelestiaOnly PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 qt_add_executable(CaelestiaWin WIN32 src/main.cpp src/Desktop.cpp src/Desktop.h src/Services.h src/Services.cpp src/Media.cpp
+    src/Telemetry.cpp src/Telemetry.h
     src/Taskbar.cpp src/Taskbar.h src/Tray.cpp src/Tray.h src/Inbox.cpp src/Inbox.h src/Tiling.cpp src/Tiling.h
     vendor/material/cpp/utils/utils.cc vendor/material/cpp/cam/cam.cc
     vendor/material/cpp/cam/hct.cc vendor/material/cpp/cam/hct_solver.cc
@@ -16,9 +17,9 @@ target_include_directories(CaelestiaWin PRIVATE vendor/material)
 set_property(TARGET CaelestiaWin PROPERTY QT_QML_MODULE_NO_IMPORT_SCAN TRUE)
 target_compile_definitions(CaelestiaWin PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_compile_options(CaelestiaWin PRIVATE /utf-8 /W4)
-target_link_libraries(CaelestiaWin PRIVATE Qt6::Quick Qt6::Svg Qt6::Network Qt6::Concurrent windowsapp oleaut32 gdi32 comdlg32 advapi32 shell32 user32 ole32 dwmapi)
+target_link_libraries(CaelestiaWin PRIVATE Qt6::Quick Qt6::Svg Qt6::Network Qt6::Concurrent windowsapp oleaut32 gdi32 comdlg32 advapi32 shell32 user32 ole32 dwmapi iphlpapi dxgi pdh)
 qt_add_resources(CaelestiaWin fonts PREFIX "/" FILES
     assets/Sans.ttf assets/MaterialSymbolsRounded.ttf assets/logo.svg)
 qt_add_resources(CaelestiaWin ui PREFIX "/" FILES
-    qml/Motion.qml qml/UsageRing.qml qml/Record.qml qml/Companion.qml qml/Workspaces.qml
+    qml/Motion.qml qml/UsageRing.qml qml/Record.qml qml/Companion.qml qml/Workspaces.qml qml/Utilities.qml qml/AudioPanel.qml
     qml/Main.qml qml/Dashboard.qml qml/Launcher.qml qml/Action.qml qml/Label.qml qml/Icon.qml qml/Hub.qml qml/Edges.qml qml/Controls.qml qml/Session.qml qml/Dock.qml qml/Notifications.qml qml/TrayPanel.qml qml/WindowsPanel.qml)

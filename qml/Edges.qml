@@ -128,6 +128,26 @@ Item {
         }
     }
 
+    // Bottom-right hover sensor -> opens Utilities drawer
+    Window {
+        id: utilitiesSensor
+        flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
+        width: 96; height: 6
+        x: Screen.width - width
+        y: bar.y + bar.height - height
+        color: services.state.frame ? theme.bg : "#01000000"
+        visible: edges.available && !panel.visible
+        MouseArea {
+            anchors.fill: parent; hoverEnabled: true
+            onEntered: utilDwell.restart()
+            onExited: utilDwell.stop()
+            Timer {
+                id: utilDwell; interval: 140
+                onTriggered: if (utilitiesSensor.visible) bar.openByHover("utilities")
+            }
+        }
+    }
+
     Timer { id: hideTimer; interval: 1300 }
     Window {
         id: levelPanel

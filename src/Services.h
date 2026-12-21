@@ -20,12 +20,19 @@ class Services final : public QObject {
     Q_PROPERTY(QVariantMap state MEMBER state NOTIFY changed)
     Q_PROPERTY(QVariantMap media MEMBER media NOTIFY mediaChanged)
     Q_PROPERTY(QVariantMap weather MEMBER weather NOTIFY weatherChanged)
+    Q_PROPERTY(QVariantList schemes READ schemes CONSTANT)
+    Q_PROPERTY(QVariantList wallpapers READ wallpapers NOTIFY wallpapersChanged)
     Q_PROPERTY(double peak MEMBER peak NOTIFY peakChanged)
 public:
     explicit Services(bool preview);
     int desktopCount() const { return state.value("count").toInt(); }
     int currentDesktop() const { return state.value("current").toInt(); }
+    QVariantList schemes() const;
+    QVariantList wallpapers() const { return wallList; }
     Q_INVOKABLE void option(QString key, QVariant value);
+    Q_INVOKABLE void setScheme(QString id);
+    Q_INVOKABLE void refreshWallpapers();
+    Q_INVOKABLE void setWallpaper(QString path);
     Q_INVOKABLE void chooseWallpaper();
     Q_INVOKABLE void chooseAvatar();
     Q_INVOKABLE void workspace(int index);
@@ -39,6 +46,7 @@ signals:
     void changed();
     void mediaChanged();
     void weatherChanged();
+    void wallpapersChanged();
     void peakChanged();
     void notice(QString text);
 private:
@@ -51,6 +59,7 @@ private:
     QTimer poll, desktopPoll, meter, forecastTimer;
     QFutureWatcher<QVariantMap> track;
     QVariantMap state, media, weather;
+    QVariantList wallList;
     double peak = 0;
     bool demo, mediaInitialized = false;
     qint64 settleUntil = 0;

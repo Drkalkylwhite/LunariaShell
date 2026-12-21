@@ -32,7 +32,35 @@ Item {
                 } }
             }
         }
-        Action { glyph: "wallpaper"; caption: "Выбрать обои Windows"; width: 384; height: 52; base: theme.card; onClicked: { panel.hide(); services.chooseWallpaper() } }
+        Rectangle {
+            width: 384; height: 50; radius: 21; color: theme.card
+            Label { x: 16; anchors.verticalCenter: parent.verticalCenter; text: "Схема"; font.pixelSize: 14; color: theme.dim }
+            Row {
+                anchors.right: parent.right; anchors.rightMargin: 12; anchors.verticalCenter: parent.verticalCenter; spacing: 8
+                Repeater {
+                    model: services.schemes
+                    Rectangle {
+                        required property var modelData
+                        readonly property bool picked: services.state.scheme === modelData.id
+                        width: 24; height: 24; radius: 12
+                        color: modelData.swatch
+                        border.width: picked ? 2.5 : 0
+                        border.color: theme.text
+                        scale: picked ? 1.15 : swHit.containsMouse ? 1.08 : 1
+                        Behavior on scale { Motion { kind: Motion.Fast } }
+                        Icon {
+                            anchors.centerIn: parent; visible: modelData.id === "dynamic"
+                            text: "auto_awesome"; font.pixelSize: 14; color: theme.bg
+                        }
+                        MouseArea {
+                            id: swHit; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                            onClicked: services.setScheme(modelData.id)
+                        }
+                    }
+                }
+            }
+        }
+        Action { glyph: "wallpaper"; caption: "Выбрать обои Windows"; width: 384; height: 48; base: theme.card; onClicked: { panel.hide(); services.chooseWallpaper() } }
     }
     Column {
         visible: !root.styleMode; x: 18; y: 78; spacing: 10

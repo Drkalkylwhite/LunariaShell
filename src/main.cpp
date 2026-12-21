@@ -101,7 +101,7 @@ int main(int argc, char **argv) {
         if (smoke && desktop.search("").isEmpty()) return 7;
         qInfo() << "Desktops" << services.desktopCount() << "active" << services.currentDesktop()+1;
         if (smoke && services.currentDesktop() < 0) return 12;
-        auto sequence = QStringList{"dash", "music", "resources", "weather", "apps", "audio", "session", "windows","controls","style","dock","notifications","tray"};
+        auto sequence = QStringList{"dash", "music", "resources", "weather", "apps", "audio", "session", "utilities", "windows","controls","style","dock","notifications","tray"};
         auto test = new QTimer(&app);
         QObject::connect(test, &QTimer::timeout, &app, [&, sequence, panel, test, attempts = 0, step = 0]() mutable {
             if (step > 0) {

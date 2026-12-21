@@ -45,6 +45,21 @@ Item {
     onMeteringChanged: services.listen(metering)
     property var samples: Array(48).fill(0)
     property var history: [[],[],[]]
+    property var netDownHist: Array(48).fill(0)
+    property var netUpHist: Array(48).fill(0)
+    property int diskIndex: 0
+    function formatRate(bps) {
+        const b = Math.max(0, bps || 0)
+        if (b >= 1024 * 1024) return (b / (1024 * 1024)).toFixed(1) + " МБ/с"
+        if (b >= 1024) return Math.round(b / 1024) + " КБ/с"
+        return Math.round(b) + " Б/с"
+    }
+    function formatBytes(bytes) {
+        const b = Math.max(0, bytes || 0)
+        if (b >= 1024 * 1024 * 1024) return (b / (1024 * 1024 * 1024)).toFixed(1) + " ГБ"
+        if (b >= 1024 * 1024) return Math.round(b / (1024 * 1024)) + " МБ"
+        return Math.round(b / 1024) + " КБ"
+    }
     Connections {
         target: services
         function onPeakChanged() {
@@ -54,7 +69,14 @@ Item {
     Connections {
         target: systemBridge
         function onStatsChanged() {
-            hub.history = ["cpu","ram","disk"].map((k,i)=>hub.history[i].slice(-79).concat([systemBridge.stats[k]]))
+            const s = systemBridge.stats
+            hub.history = [
+                hub.history[0].slice(-79).concat([s.cpu || 0]),
+                hub.history[1].slice(-79).concat([s.gpu >= 0 ? s.gpu : 0]),
+                hub.history[2].slice(-79).concat([s.ram || 0])
+            ]
+            hub.netDownHist = hub.netDownHist.slice(1).concat([s.netDownBps || 0])
+            hub.netUpHist = hub.netUpHist.slice(1).concat([s.netUpBps || 0])
         }
     }
     readonly property int selected: Math.max(0,pages.indexOf(panel.page))
@@ -176,52 +198,54 @@ Item {
         }
         Column {
             x: (2-hub.pagePosition)*viewport.stride+(viewport.width-width)/2
-            y: 8; width: 822; spacing: 12; visible: Math.abs(2-hub.pagePosition)<1
+            y: 8; width: 856; spacing: 12; visible: Math.abs(2-hub.pagePosition)<1
             Row {
                 spacing: 12
                 Repeater {
-                    model: ["cpu","ram","disk"]
+                    model: ["cpu","gpu","ram"]
                     Rectangle {
                         required property int index
                         required property string modelData
-                        readonly property color accent: [theme.primary,theme.tertiary,theme.secondary][index]
-                        width: 266; height: 282; radius: 22; color: theme.card
+                        readonly property color accent: [theme.primary,theme.secondary,theme.tertiary][index]
+                        readonly property int val: index === 1 ? Math.max(0, bar.stats.gpu ?? 0) : (bar.stats[modelData] ?? 0)
+                        width: 277; height: 244; radius: 22; color: theme.card
                         Icon {
-                            x: 16; y: 14; font.pixelSize: 22; color: parent.accent
-                            text: ["memory","memory_alt","hard_disk"][index]
+                            x: 16; y: 12; font.pixelSize: 22; color: parent.accent
+                            text: ["memory","desktop_windows","memory_alt"][index]
                         }
                         Label {
-                            x: 46; y: 12; width: 204; font.pixelSize: 16; font.weight: Font.DemiBold
-                            text: index === 0 ? "Процессор" : index === 1 ? "Память" : "Диск (" + (bar.stats.diskRoot || "C:") + ")"
+                            x: 46; y: 10; width: 214; font.pixelSize: 16; font.weight: Font.DemiBold
+                            text: ["Процессор","Видеокарта","Память"][index]
                         }
                         Label {
-                            x: 16; y: 38; width: 234; font.pixelSize: 12; color: theme.dim
+                            x: 16; y: 35; width: 245; font.pixelSize: 12; color: theme.dim
                             text: index === 0
                                 ? ((bar.stats.cpuName || "CPU") + (bar.stats.cpuCores ? " · " + bar.stats.cpuCores + " пот." : ""))
                                 : index === 1
-                                    ? ((bar.stats.ramUsedGb ?? 0).toFixed(1) + " / " + (bar.stats.ramTotalGb ?? 0).toFixed(1) + " ГБ")
-                                    : ((bar.stats.diskUsedGb ?? 0).toFixed(1) + " / " + (bar.stats.diskTotalGb ?? 0).toFixed(1) + " ГБ")
+                                    ? ((bar.stats.gpuName || "GPU") + (bar.stats.gpuVramGb > 0 ? " · " + bar.stats.gpuVramGb.toFixed(0) + " ГБ" : ""))
+                                    : ((bar.stats.ramUsedGb ?? 0).toFixed(1) + " / " + (bar.stats.ramTotalGb ?? 0).toFixed(1) + " ГБ")
                         }
                         UsageRing {
                             anchors.horizontalCenter: parent.horizontalCenter
-                            y: 62; width: 146; height: 146; thickness: 9
-                            percent: bar.stats[modelData]; ink: parent.accent
-                            caption: index === 0 ? "Загрузка" : "Занято"
+                            y: 56; width: 128; height: 128; thickness: 8
+                            percent: parent.val; ink: parent.accent
+                            caption: index === 1 && (bar.stats.gpu ?? -1) < 0 ? "Н/Д" : (index === 2 ? "Занято" : "Нагрузка")
                         }
                         Rectangle {
-                            x: 16; y: 220; width: 234; height: 46; radius: 14; color: theme.hover; clip: true
+                            x: 16; y: 194; width: 245; height: 36; radius: 12; color: theme.hover; clip: true
                             Canvas {
                                 anchors.fill: parent
                                 property var dataPoints: hub.history[index]
-                                property color ink: [theme.primary,theme.tertiary,theme.secondary][index]
+                                property color ink: [theme.primary,theme.secondary,theme.tertiary][index]
+                                property int fallbackVal: parent.parent.val
                                 onInkChanged: requestPaint()
                                 onDataPointsChanged: if(visible) requestPaint()
                                 onVisibleChanged: if(visible) requestPaint()
                                 onPaint: {
                                     const ctx=getContext("2d")
                                     ctx.reset()
-                                    const points=dataPoints.length>1 ? dataPoints : [bar.stats[modelData],bar.stats[modelData]]
-                                    const padX=10, padY=6, spanX=width-padX*2, spanY=height-padY*2
+                                    const points=dataPoints.length>1 ? dataPoints : [fallbackVal,fallbackVal]
+                                    const padX=8, padY=5, spanX=width-padX*2, spanY=height-padY*2
                                     ctx.beginPath()
                                     for(let i=0;i<points.length;i++){
                                         const x=padX+i*spanX/(points.length-1), y=height-padY-spanY*points[i]/100
@@ -237,38 +261,121 @@ Item {
                     }
                 }
             }
-            Rectangle {
-                width: 822; height: 46; radius: 18; color: theme.card
-                Row {
-                    anchors.verticalCenter: parent.verticalCenter; x: 18; spacing: 10
-                    Icon { text: "schedule"; font.pixelSize: 18; color: theme.tertiary; anchors.verticalCenter: parent.verticalCenter }
-                    Label {
-                        font.pixelSize: 13
-                        text: "Аптайм: " + Math.floor((bar.stats.uptime || 0)/60) + " ч " + ((bar.stats.uptime || 0)%60) + " мин"
-                        anchors.verticalCenter: parent.verticalCenter
+            Row {
+                spacing: 12
+                // Multi-disk Storage card (matching Caelestia StorageCard.qml)
+                Rectangle {
+                    id: storageCard
+                    readonly property var diskList: bar.stats.disks || []
+                    readonly property var curDisk: diskList[Math.min(hub.diskIndex, Math.max(0, diskList.length - 1))] || {
+                        root: bar.stats.diskRoot || "C:", usedGb: bar.stats.diskUsedGb || 0, totalGb: bar.stats.diskTotalGb || 0, percent: bar.stats.disk || 0
+                    }
+                    width: 344; height: 146; radius: 22; color: theme.card
+                    UsageRing {
+                        x: 18; anchors.verticalCenter: parent.verticalCenter
+                        width: 108; height: 108; thickness: 8
+                        percent: storageCard.curDisk.percent || 0
+                        ink: theme.secondary; caption: storageCard.curDisk.root
+                    }
+                    Column {
+                        x: 142; y: 18; width: parent.width - 156; spacing: 6
+                        Row {
+                            spacing: 6
+                            Icon { text: "hard_disk"; font.pixelSize: 20; color: theme.secondary; anchors.verticalCenter: parent.verticalCenter }
+                            Label { text: "Диск " + storageCard.curDisk.root; font.pixelSize: 16; font.weight: Font.DemiBold }
+                        }
+                        Label {
+                            text: (storageCard.curDisk.usedGb || 0).toFixed(1) + " / " + (storageCard.curDisk.totalGb || 0).toFixed(1) + " ГБ"
+                            font.pixelSize: 13; color: theme.dim
+                        }
+                        Row {
+                            spacing: 6
+                            visible: storageCard.diskList.length > 1
+                            Repeater {
+                                model: storageCard.diskList.slice(0, 4)
+                                Action {
+                                    required property int index
+                                    required property var modelData
+                                    height: 28; caption: modelData.root
+                                    chosen: hub.diskIndex === index; base: theme.hover
+                                    onClicked: hub.diskIndex = index
+                                }
+                            }
+                        }
+                        Label {
+                            visible: storageCard.diskList.length <= 1
+                            font.pixelSize: 12; color: theme.dim
+                            text: "Аптайм: " + Math.floor((bar.stats.uptime || 0)/60) + " ч " + ((bar.stats.uptime || 0)%60) + " мин"
+                        }
                     }
                 }
-                Row {
-                    anchors.centerIn: parent; spacing: 8
-                    Icon { text: bar.net; font.pixelSize: 18; color: theme.secondary; anchors.verticalCenter: parent.verticalCenter }
-                    Label {
-                        width: Math.min(implicitWidth, 240); font.pixelSize: 13
-                        text: bar.stats.network ? ("Сеть: " + (bar.stats.networkName || bar.stats.network.toUpperCase())) : "Сеть отключена"
-                        anchors.verticalCenter: parent.verticalCenter
+                // Live Network throughput card (matching Caelestia NetworkCard.qml)
+                Rectangle {
+                    width: 500; height: 146; radius: 22; color: theme.card
+                    Row {
+                        x: 16; y: 12; width: parent.width - 32; spacing: 8
+                        Icon { text: "swap_vert"; font.pixelSize: 20; color: theme.primary; anchors.verticalCenter: parent.verticalCenter }
+                        Label {
+                            width: 185; font.pixelSize: 15; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter
+                            text: bar.stats.network ? ("Сеть · " + (bar.stats.networkName || bar.stats.network.toUpperCase())) : "Сеть отключена"
+                        }
+                        Label {
+                            font.pixelSize: 12; color: theme.tertiary; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter
+                            text: "↓ " + hub.formatRate(bar.stats.netDownBps)
+                        }
+                        Label {
+                            font.pixelSize: 12; color: theme.secondary; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter
+                            text: "↑ " + hub.formatRate(bar.stats.netUpBps)
+                        }
                     }
-                }
-                Row {
-                    anchors.verticalCenter: parent.verticalCenter; anchors.right: parent.right; anchors.rightMargin: 18; spacing: 8
-                    Icon {
-                        text: bar.stats.battery >= 0 ? (bar.stats.charging ? "battery_charging_full" : "battery_full") : "bolt"
-                        font.pixelSize: 18; color: theme.primary; anchors.verticalCenter: parent.verticalCenter
+                    Rectangle {
+                        x: 16; y: 42; width: parent.width - 32; height: 68; radius: 14; color: theme.hover; clip: true
+                        Canvas {
+                            anchors.fill: parent
+                            property var downPts: hub.netDownHist
+                            property var upPts: hub.netUpHist
+                            property color downCol: theme.tertiary
+                            property color upCol: theme.secondary
+                            onDownPtsChanged: if (visible) requestPaint()
+                            onVisibleChanged: if (visible) requestPaint()
+                            onPaint: {
+                                const ctx = getContext("2d")
+                                ctx.reset()
+                                const hasLive = downPts.some(v => v > 0) || upPts.some(v => v > 0)
+                                const d = hasLive ? downPts : [bar.stats.netDownBps || 0, bar.stats.netDownBps || 0]
+                                const u = hasLive ? upPts : [bar.stats.netUpBps || 0, bar.stats.netUpBps || 0]
+                                let peak = 10240
+                                for (let i = 0; i < d.length; ++i) peak = Math.max(peak, d[i], u[i] || 0)
+                                const padX = 8, padY = 6, spanX = width - padX * 2, spanY = height - padY * 2
+                                function drawSeries(pts, col, alpha) {
+                                    ctx.beginPath()
+                                    for (let i = 0; i < pts.length; ++i) {
+                                        const x = padX + i * spanX / (pts.length - 1)
+                                        const y = height - padY - spanY * Math.min(1, (pts[i] || 0) / peak)
+                                        if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y)
+                                    }
+                                    ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.lineJoin = "round"; ctx.lineCap = "round"
+                                    ctx.stroke()
+                                    ctx.lineTo(padX + spanX, height); ctx.lineTo(padX, height); ctx.closePath()
+                                    ctx.fillStyle = Qt.alpha(col, alpha); ctx.fill()
+                                }
+                                drawSeries(u, upCol, 0.14)
+                                drawSeries(d, downCol, 0.18)
+                            }
+                        }
                     }
-                    Label {
-                        font.pixelSize: 13
-                        text: bar.stats.battery >= 0
-                            ? ("Батарея: " + bar.stats.battery + "%" + (bar.stats.charging ? " (заряд)" : ""))
-                            : "Питание от сети"
-                        anchors.verticalCenter: parent.verticalCenter
+                    Row {
+                        x: 18; anchors.bottom: parent.bottom; anchors.bottomMargin: 10; width: parent.width - 36; spacing: 14
+                        Label {
+                            font.pixelSize: 12; color: theme.dim
+                            text: "Сессия: ↓ " + hub.formatBytes(bar.stats.netDownTotal) + "  ↑ " + hub.formatBytes(bar.stats.netUpTotal)
+                        }
+                        Label {
+                            font.pixelSize: 12; color: theme.dim
+                            text: bar.stats.battery >= 0
+                                ? ("Батарея " + bar.stats.battery + "%" + (bar.stats.charging ? " · заряд" : ""))
+                                : ("Питание от сети")
+                        }
                     }
                 }
             }
