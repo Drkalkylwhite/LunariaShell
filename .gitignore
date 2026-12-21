@@ -1,0 +1,14 @@
+.refs/
+.tools/
+build*/
+dist/
+*.user
+aqtinstall.log
+*-log.txt
+.env
+.env.*
+*.pfx
+*.pem
+*.key
+*.msix
+.vs/

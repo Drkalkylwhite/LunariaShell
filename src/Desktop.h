@@ -1,0 +1,66 @@
+#pragma once
+#include <QObject>
+#include "Tiling.h"
+#include <QAbstractNativeEventFilter>
+#include <QQuickWindow>
+#include <QTimer>
+#include <QVariantList>
+#include <windows.h>
+#include <shellapi.h>
+
+class Desktop final : public QObject, public QAbstractNativeEventFilter {
+    Q_OBJECT
+    Q_PROPERTY(QVariantList windows READ windows NOTIFY windowsChanged)
+    Q_PROPERTY(QString title READ title NOTIFY windowsChanged)
+    Q_PROPERTY(int selected READ selected NOTIFY windowsChanged)
+    Q_PROPERTY(QVariantMap stats READ stats NOTIFY statsChanged)
+    Q_PROPERTY(bool preview READ preview CONSTANT)
+public:
+    explicit Desktop(bool preview);
+    ~Desktop() override;
+    bool attach(QQuickWindow *bar);
+    bool nativeEventFilter(const QByteArray &, void *, qintptr *) override;
+    QVariantList windows() const { return entries; }
+    QString title() const { return activeTitle; }
+    int selected() const { return current; }
+    QVariantMap stats() const { return metrics; }
+    bool preview() const { return demo; }
+    Q_INVOKABLE QString icon(int index) const { return QString::number(quintptr(handles.value(index))); }
+    Tiling tiling;
+    Q_INVOKABLE void tile(bool undo);
+    Q_INVOKABLE bool floating(int index) const { return tiling.floating(handles.value(index)); }
+    Q_INVOKABLE void toggleFloat(int index) { tiling.toggle(handles.value(index)); }
+    Q_INVOKABLE void activate(int index);
+    QStringList shortcuts() const;
+    Q_INVOKABLE QVariantList search(const QString &query) const;
+    Q_INVOKABLE bool launch(int index);
+    Q_INVOKABLE void volume(int value);
+    Q_INVOKABLE void mute();
+    Q_INVOKABLE void settings(const QString &page);
+    Q_INVOKABLE void lock();
+signals:
+    void windowsChanged();
+    void statsChanged();
+    void toggle(QString page);
+    void dismiss();
+    void fullscreen(bool active);
+private:
+    void place();
+    void refresh();
+    void sample();
+    void release();
+    bool demo, registered = false, placing = false;
+    NOTIFYICONDATAW tray{sizeof(NOTIFYICONDATAW)};
+    APPBARDATA data{sizeof(APPBARDATA)};
+    UINT restart = RegisterWindowMessageW(L"TaskbarCreated");
+    QTimer timer;
+    QList<HWND> handles;
+    bool full = false;
+    struct App { QString name, path; };
+    QList<App> apps;
+    QVariantList entries;
+    QString activeTitle;
+    int current = -1;
+    QVariantMap metrics;
+    quint64 prevIdle = 0, prevTotal = 0;
+};

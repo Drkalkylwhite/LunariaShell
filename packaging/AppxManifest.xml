@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+         xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+         xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+         IgnorableNamespaces="uap uap3 rescap">
+  <Identity Name="CaelestiaWin.Local" Publisher="CN=CaelestiaWin, OID.2.25.311729368913984317654407730594956997722=1" Version="0.4.0.0" ProcessorArchitecture="x64"/>
+  <Properties>
+    <DisplayName>CaelestiaWin</DisplayName>
+    <PublisherDisplayName>CaelestiaWin Local</PublisherDisplayName>
+    <Logo>Logo50.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0"/>
+  </Dependencies>
+  <Resources><Resource Language="ru-ru"/></Resources>
+  <Applications>
+    <Application Id="Shell" Executable="CaelestiaWin.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="CaelestiaWin" Description="Оболочка рабочего стола Windows" BackgroundColor="#151720"
+                          Square150x150Logo="Logo150.png" Square44x44Logo="Logo44.png"/>
+    </Application>
+  </Applications>
+  <Capabilities>
+    <Capability Name="internetClient"/>
+    <uap3:Capability Name="userNotificationListener"/>
+    <rescap:Capability Name="runFullTrust"/>
+  </Capabilities>
+</Package>
