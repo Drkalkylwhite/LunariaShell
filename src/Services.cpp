@@ -23,38 +23,82 @@
 QVariantMap readTrack(const QString &,const QVariantMap &);
 
 namespace {
+struct KeyStep { WORD vk; bool up; };
+
+bool sendKey(WORD vk, bool up) {
+    INPUT input{};
+    input.type = INPUT_KEYBOARD;
+    input.ki.wVk = vk;
+    input.ki.wScan = WORD(MapVirtualKeyW(vk, MAPVK_VK_TO_VSC));
+    const bool extended = (vk == VK_LEFT || vk == VK_RIGHT || vk == VK_LWIN);
+    input.ki.dwFlags = (up ? KEYEVENTF_KEYUP : 0) | (extended ? KEYEVENTF_EXTENDEDKEY : 0);
+    return SendInput(1, &input, sizeof(INPUT)) == 1;
+}
+
+bool sendSequence(const QList<KeyStep> &steps) {
+    if (steps.isEmpty()) return false;
+    bool ok = true;
+    for (const auto &s : steps) {
+        if (!sendKey(s.vk, s.up)) { ok = false; break; }
+    }
+    // Always guarantee modifiers are released even on partial failure.
+    sendKey(VK_CONTROL, true);
+    sendKey(VK_LWIN, true);
+    return ok;
+}
+
+QList<KeyStep> planWorkspaceSwitch(int current, int target, int count) {
+    QList<KeyStep> out;
+    if (count < 2 || current < 0 || current >= count) return out;
+    target = qBound(0, target, count - 1);
+    const int delta = target - current;
+    if (delta == 0) return out;
+    const WORD arrow = delta > 0 ? VK_RIGHT : VK_LEFT;
+    out.append({VK_LWIN, false});
+    out.append({VK_CONTROL, false});
+    for (int i = 0; i < std::abs(delta); ++i) {
+        out.append({arrow, false});
+        out.append({arrow, true});
+    }
+    out.append({VK_CONTROL, true});
+    out.append({VK_LWIN, true});
+    return out;
+}
+
 void chord(WORD key, bool ctrl = false) {
-    INPUT keys[6]{};
-    int count = 0;
-    auto add = [&](WORD k, DWORD flags = 0) {
-        auto &input = keys[count++];
-        input.type = INPUT_KEYBOARD;
-        input.ki.wVk = k;
-        input.ki.dwFlags = flags | ((k == VK_LEFT || k == VK_RIGHT || k == VK_LWIN) ? KEYEVENTF_EXTENDEDKEY : 0);
-    };
-    add(VK_LWIN);
-    if (ctrl) add(VK_CONTROL);
-    add(key); add(key, KEYEVENTF_KEYUP);
-    if (ctrl) add(VK_CONTROL, KEYEVENTF_KEYUP);
-    add(VK_LWIN, KEYEVENTF_KEYUP);
-    SendInput(count, keys, sizeof(INPUT));
+    QList<KeyStep> steps;
+    steps.append({VK_LWIN, false});
+    if (ctrl) steps.append({VK_CONTROL, false});
+    steps.append({key, false});
+    steps.append({key, true});
+    if (ctrl) steps.append({VK_CONTROL, true});
+    steps.append({VK_LWIN, true});
+    sendSequence(steps);
 }
 
 QPair<int,int> desktops() {
     // Read the two GUID blobs without QSettings' QVariant deserialization.
-    auto binary = [](const wchar_t *name) {
-        constexpr auto key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops";
+    // Check SessionInfo\<SessionId>\VirtualDesktops first (Windows 11), then fallback to Explorer\VirtualDesktops.
+    auto binary = [](const QString &subkey, const wchar_t *name) {
         DWORD size = 0;
-        if (RegGetValueW(HKEY_CURRENT_USER,key,name,RRF_RT_REG_BINARY,nullptr,nullptr,&size) != ERROR_SUCCESS
+        const auto wide = reinterpret_cast<LPCWSTR>(subkey.utf16());
+        if (RegGetValueW(HKEY_CURRENT_USER,wide,name,RRF_RT_REG_BINARY,nullptr,nullptr,&size) != ERROR_SUCCESS
             || size == 0 || size > 65536) return QByteArray{};
         QByteArray bytes(size, Qt::Uninitialized);
-        if (RegGetValueW(HKEY_CURRENT_USER,key,name,RRF_RT_REG_BINARY,nullptr,bytes.data(),&size) != ERROR_SUCCESS)
+        if (RegGetValueW(HKEY_CURRENT_USER,wide,name,RRF_RT_REG_BINARY,nullptr,bytes.data(),&size) != ERROR_SUCCESS)
             return QByteArray{};
         bytes.resize(size);
         return bytes;
     };
-    auto ids = binary(L"VirtualDesktopIDs");
-    auto active = binary(L"CurrentVirtualDesktop");
+    const QString general = QStringLiteral("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops");
+    auto ids = binary(general, L"VirtualDesktopIDs");
+    DWORD sessionId = 0;
+    QByteArray active;
+    if (ProcessIdToSessionId(GetCurrentProcessId(), &sessionId)) {
+        const QString sessKey = QStringLiteral("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\SessionInfo\\%1\\VirtualDesktops").arg(sessionId);
+        active = binary(sessKey, L"CurrentVirtualDesktop");
+    }
+    if (active.size() != 16) active = binary(general, L"CurrentVirtualDesktop");
     int count = int(ids.size()/16);
     for (int i=0; i<count; ++i)
         if (ids.mid(16*i,16) == active) return {count,i};
@@ -176,7 +220,7 @@ Services::Services(bool preview)
 }
 
 void Services::pollDesktops() {
-    if (target >= 0) return;
+    if (!demo && qint64(GetTickCount64()) < settleUntil) return;
     const auto [count,current] = demo ? QPair<int,int>{3,1} : desktops();
     if (state["count"] != count || state["current"] != current) {
         state["count"] = count;
@@ -293,33 +337,45 @@ void Services::chooseAvatar() {
 }
 
 void Services::workspace(int index) {
-    if (demo || target >= 0) return;
-    auto [count,current] = desktops();
-    if (index == count) {
-        chord('D',true);
-        QTimer::singleShot(260,this,&Services::pollDesktops);
+    if (demo) return;
+    auto [count, regCurrent] = desktops();
+    const bool settling = qint64(GetTickCount64()) < settleUntil;
+    const int effectiveCurrent = settling ? state.value("current", regCurrent).toInt() : regCurrent;
+    const int effectiveCount = settling ? qMax(count, state.value("count", count).toInt()) : count;
+    if (index == effectiveCount) {
+        state["count"] = effectiveCount + 1;
+        state["current"] = effectiveCount;
+        settleUntil = qint64(GetTickCount64()) + 1000;
+        emit changed();
+        QTimer::singleShot(25, this, [this] {
+            chord('D', true);
+            QTimer::singleShot(1050, this, &Services::pollDesktops);
+        });
         return;
     }
-    if (current < 0) { shortcut("tasks"); return; }
-    if (index < 0 || index >= count || index == current) return;
-    // Optimistically animate the workspace pill immediately while Win+Ctrl+Arrows step through.
-    state["count"] = count;
+    if (effectiveCurrent < 0) { shortcut("tasks"); return; }
+    if (index < 0 || index >= effectiveCount || index == effectiveCurrent) return;
+    const auto seq = planWorkspaceSwitch(effectiveCurrent, index, effectiveCount);
+    if (seq.isEmpty()) return;
+    // Animate the pill immediately and hold off registry reconciliation until Explorer flushes CurrentVirtualDesktop.
+    state["count"] = effectiveCount;
     state["current"] = index;
+    settleUntil = qint64(GetTickCount64()) + 950;
     emit changed();
-    target = index;
-    attempts = 0;
-    switchStep();
+    QTimer::singleShot(25, this, [this, seq] {
+        sendSequence(seq);
+        QTimer::singleShot(1000, this, &Services::pollDesktops);
+    });
 }
 
-void Services::switchStep() {
-    auto [count,current] = desktops();
-    if (target >= count || current == target || current < 0 || ++attempts > count+2) {
-        target = -1;
-        pollDesktops();
-        return;
-    }
-    chord(current < target ? VK_RIGHT : VK_LEFT,true);
-    QTimer::singleShot(210,this,&Services::switchStep);
+bool Services::test() {
+    const auto fwd = planWorkspaceSwitch(0, 3, 5);
+    if (fwd.size() != 10 || fwd[0].vk != VK_LWIN || fwd[1].vk != VK_CONTROL ||
+        fwd[2].vk != VK_RIGHT || fwd[7].vk != VK_RIGHT || !fwd[8].up || !fwd[9].up) return false;
+    const auto back = planWorkspaceSwitch(4, 2, 5);
+    if (back.size() != 8 || back[2].vk != VK_LEFT || back[5].vk != VK_LEFT) return false;
+    if (!planWorkspaceSwitch(2, 2, 5).isEmpty() || !planWorkspaceSwitch(0, 1, 1).isEmpty()) return false;
+    return true;
 }
 
 void Services::shortcut(QString name) {

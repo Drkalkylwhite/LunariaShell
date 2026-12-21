@@ -205,8 +205,8 @@ Rectangle {
         onWheel: wheel => {
             const n = root.count
             if (n <= 1) return
-            const next = (root.active + (wheel.angleDelta.y > 0 ? -1 : 1) + n) % n
-            services.workspace(next)
+            const next = Math.max(0, Math.min(n - 1, root.active + (wheel.angleDelta.y > 0 ? -1 : 1)))
+            if (next !== root.active) services.workspace(next)
         }
     }
 }

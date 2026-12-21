@@ -50,7 +50,7 @@ int main(int argc, char **argv) {
         }
         return 0;
     }
-    if (args.contains("--layout-test")) return (Tiling::test() && Desktop::test()) ? 0 : 13;
+    if (args.contains("--layout-test")) return (Tiling::test() && Desktop::test() && Services::test()) ? 0 : 13;
     Tray tray(preview);
     Inbox inbox(preview || smoke);
     if (args.contains("--tray-test")) {

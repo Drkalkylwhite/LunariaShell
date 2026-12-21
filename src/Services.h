@@ -34,6 +34,7 @@ public:
     Q_INVOKABLE void listen(bool enabled);
     Q_INVOKABLE void forecast(QString city);
     Q_INVOKABLE void session(QString command);
+    static bool test();
 signals:
     void changed();
     void mediaChanged();
@@ -44,7 +45,6 @@ private:
     void palette();
     void update();
     void pollDesktops();
-    void switchStep();
     void request(QUrl url, bool geocode, int token);
     QSettings prefs;
     QNetworkAccessManager network;
@@ -53,7 +53,8 @@ private:
     QVariantMap state, media, weather;
     double peak = 0;
     bool demo, mediaInitialized = false;
-    int target = -1, attempts = 0, generation = 0;
+    qint64 settleUntil = 0;
+    int generation = 0;
     QString lastWallpaper;
     qint64 modified = -1;
 };
