@@ -24,9 +24,9 @@ Window {
         readonly property color danger: services.state.danger
     }
     property bool fullscreen: false
-    property int lastBattery: -1
-    property int lastVolume: -1
-    property string lastNetwork: ""
+    property int lastBattery: systemBridge.stats.battery ?? -1
+    property int lastVolume: systemBridge.stats.volume ?? -1
+    property string lastNetwork: systemBridge.stats.network || ""
     property var events: []
     property bool unread: false
     property int serial: 0
@@ -81,16 +81,35 @@ Window {
     function showPage(name) {
         if (panel.visible && panel.page === name && !closing.running) { panel.dismiss(); return }
         closing.stop()
+        hoverGrace.stop()
+        hoverClose.stop()
+        panel.hoveredOpen = false
         awaitTray = false
         if (name==="notifications") { unread=false; inbox.refresh() }
         if (name === "session") sessionMenu.pending = ""
+        if (panel.visible && panel.topSheet && hub.pages.includes(name)) { panel.page=name; return }
+        body.progress=0
         panel.page = name
         panel.show()
         panel.raise()
+        systemBridge.focusPanel(panel)
         panel.requestActivate()
-        body.progress=0
         sheet.restart()
         if (name === "apps") launcher.reset()
+    }
+    function openByHover(name) {
+        if (panel.visible && !closing.running) return
+        closing.stop()
+        hoverClose.stop()
+        awaitTray = false
+        panel.hoveredOpen = true
+        if (name === "session") sessionMenu.pending = ""
+        body.progress = 0
+        panel.page = name
+        panel.show()
+        panel.raise()
+        sheet.restart()
+        hoverGrace.restart()
     }
     Connections {
         target: systemBridge
@@ -117,65 +136,39 @@ Window {
     Action {
         id: logo
         anchors { horizontalCenter: parent.horizontalCenter; top: parent.top; topMargin: 10 }
-        hint: "Приложения"
+        hint: "Приложения (Ctrl+Alt+Пробел)"
         onClicked: bar.showPage("apps")
         Image { anchors.centerIn: parent; source: "../assets/logo.svg"; sourceSize: Qt.size(29,29) }
     }
-    Rectangle {
+    Workspaces {
         id: slots
         anchors { top: logo.bottom; topMargin: 10; horizontalCenter: parent.horizontalCenter }
-        width: 36
-        property int pitch: bar.height < 630 ? 26 : 34
-        height: pitch * 5 + 6
-        radius: 18
-        color: theme.card
-        Rectangle {
-            visible: services.state.current >= 0 && services.state.current < 5
-            x: (parent.width-width)/2
-            y: 4 + slots.pitch * services.state.current
-            width: slots.pitch-2; height: width; radius: width/2
-            color: theme.primary
-            Behavior on y { NumberAnimation { duration: services.state.motion ? 270 : 0; easing.type: Easing.OutCubic } }
-        }
-        Column {
-            anchors.centerIn: parent
-            Repeater {
-                model: 5
-                Item {
-                    required property int index
-                    width: 36; height: slots.pitch
-                    property bool used: index < services.state.count
-                    Icon {
-                        anchors.centerIn: parent
-                        text: index === services.state.count ? "add" : ["circle","change_history","square","pentagon","hexagon"][index]
-                        font.pixelSize: parent.used || index === services.state.count ? 16 : 6
-                        color: services.state.current === index ? theme.bg : mouse.containsMouse ? theme.tertiary : parent.used ? theme.primary : theme.dim
-                    }
-                    MouseArea {
-                        id: mouse
-                        anchors.fill: parent
-                        hoverEnabled: true
-                        cursorShape: Qt.PointingHandCursor
-                        onClicked: index <= services.state.count ? services.workspace(index) : services.shortcut("tasks")
-                        onWheel: wheel => {
-                            const n = services.state.count
-                            services.workspace((services.state.current + (wheel.angleDelta.y > 0 ? -1 : 1) + n) % n)
-                        }
-                    }
-                }
-            }
-        }
     }
     Item {
         anchors { top: slots.bottom; bottom: lower.top; left: parent.left; right: parent.right }
         clip: true
-        Label {
-            anchors.centerIn: parent
-            rotation: 90
-            color: titleHit.containsMouse ? theme.tertiary : theme.primary
-            width: Math.max(0, parent.height - 28)
-            horizontalAlignment: Text.AlignHCenter
-            text: systemBridge.title
+        Item {
+            id: verticalTitle
+            height: Math.max(0,Math.min(parent.height-22,caption.implicitWidth+30))
+            width: parent.width; anchors.centerIn: parent
+            visible: height>38
+            Behavior on height { Motion {} }
+            Icon {
+                anchors.horizontalCenter: parent.horizontalCenter
+                text: "desktop_windows"; font.pixelSize: 18; color: theme.primary
+            }
+            Label {
+                id: caption
+                y: (parent.height+28-height)/2
+                x: (parent.width-width)/2
+                rotation: 90
+                color: titleHit.containsMouse ? theme.tertiary : theme.primary
+                width: Math.max(0,parent.height-28)
+                horizontalAlignment: Text.AlignHCenter
+                text: systemBridge.title
+                onTextChanged: if(visible && services.state.motion) reveal.restart()
+                Motion { id: reveal; target: caption; property: "opacity"; from: 0; to: 1; kind: Motion.Effect }
+            }
         }
         MouseArea {
             id: titleHit
@@ -188,7 +181,7 @@ Window {
         id: lower
         anchors { bottom: parent.bottom; bottomMargin: 10; horizontalCenter: parent.horizontalCenter }
         spacing: bar.height > 620 ? 10 : 2
-        Action { glyph: "dock_to_bottom"; hint: "Dock"; visible: bar.height > 636 && services.state.dock; onClicked: bar.showPage("dock") }
+        Action { glyph: "dock_to_bottom"; hint: "Dock (Ctrl+Alt+B)"; visible: bar.height > 636 && services.state.dock; onClicked: bar.showPage("dock") }
         Action { glyph: "music_note"; visible: bar.height > 670; hint: "Музыка"; ink: theme.secondary; onClicked: bar.showPage("music") }
         Rectangle {
             visible: height > 0
@@ -225,12 +218,12 @@ Window {
             onClicked: bar.openTray()
         }
         Action {
-            glyph: bar.unread ? "notifications_active" : "notifications"; hint: "Уведомления"
+            glyph: bar.unread ? "notifications_active" : "notifications"; hint: "Уведомления (Ctrl+Alt+N)"
             onClicked: bar.showPage("notifications")
             Rectangle { x: 27; y: 5; width: 7; height: 7; radius: 4; color: theme.tertiary; visible: bar.unread }
         }
         Action {
-            height: 86; hint: "Обзор"
+            height: 86; hint: "Обзор (Ctrl+Alt+D)"
             onClicked: bar.showPage("dash")
             Column {
                 anchors.centerIn: parent
@@ -259,61 +252,108 @@ Window {
                 Action { visible: bar.stats.battery >= 0; height: 34; glyph: "battery_full"; hint: "Батарея"; onClicked: systemBridge.settings("batterysaver") }
             }
         }
-        Action { glyph: "power_settings_new"; hint: "Сеанс"; ink: theme.danger; onClicked: bar.showPage("session") }
+        Action { glyph: "power_settings_new"; hint: "Сеанс (Ctrl+Alt+P)"; ink: theme.danger; onClicked: bar.showPage("session") }
     }
 
     Window {
         id: panel
+        // Track the actual visible page, including transient overlaps during tests.
+        readonly property int visiblePages: [hub, controls, sessionMenu, dockView, launcher, audioView,
+                                             windowsView, notificationView, trayView].filter(item=>item.visible).length
         objectName: "panel"
-        readonly property bool opened: !sheet.running && body.progress === 1
+        readonly property bool ready: !sheet.running && body.progress === 1
+        readonly property bool opened: ready && (!topSheet || (!hub.moving && !wide.running && !tall.running))
         property string page: ""
-        readonly property bool pointerOver: hover.hovered
-        HoverHandler {
-            id: hover
-            onHoveredChanged: if (!hovered && panel.page === "dock" && !systemBridge.preview) autoHide.restart()
+        property bool hoveredOpen: false
+        property int resizeSteps: 0
+        readonly property bool pointerOver: bodyHover.hovered
+        readonly property bool keepHoverOpen: hub.textInputActive || !!sessionMenu.pending
+        Timer {
+            id: hoverGrace; interval: 800
+            onTriggered: if (panel.hoveredOpen && !bodyHover.hovered && !panel.keepHoverOpen) hoverClose.restart()
         }
-        Timer { id: autoHide; interval: 450; onTriggered: if (!hover.hovered && panel.page === "dock") panel.dismiss() }
+        Timer {
+            id: hoverClose; interval: 320
+            onTriggered: if (panel.hoveredOpen && !bodyHover.hovered && !panel.keepHoverOpen) panel.dismiss()
+        }
         readonly property bool topSheet: ["dash","music","weather","resources"].includes(page)
-        readonly property bool rightSide: page==="notifications"
-        readonly property bool centered: topSheet || ["apps","dock","session"].includes(page)
-        readonly property int contentWidth: rightSide ? 436 : page==="tray" ? 420 : topSheet ? 930 : page === "apps" ? 540 : page === "session" ? 536 :
+        readonly property bool rightSide: page==="notifications" || page==="session"
+        property real hubWidth: [879,1000,870,840][hub.selected]
+        property real hubHeight: [518,408,438,496][hub.selected]
+        onHubWidthChanged: if (topSheet && visible && ready) resizeSteps++
+        Behavior on hubWidth { enabled: panel.ready && panel.visible && panel.topSheet; Motion { id: wide; kind: Motion.Standard; factor: 0.9 } }
+        Behavior on hubHeight { enabled: panel.ready && panel.visible && panel.topSheet; Motion { id: tall; kind: Motion.Standard; factor: 0.9 } }
+        readonly property bool centered: topSheet || ["apps","dock"].includes(page)
+        readonly property int topMaxWidth: Math.min(Screen.width - bar.width, 1000 + 40)
+        readonly property int topMaxHeight: Math.min(bar.height, 518)
+        readonly property int contentWidth: page === "session" ? sessionMenu.pending ? 380 : 112 : rightSide ? 430 : page==="tray" ? 420 : topSheet ? Math.round(hubWidth) : page === "apps" ? 632 :
             page === "dock" ? Math.min(Screen.width-100, 202+Math.min(10,systemBridge.windows.length)*54) :
             page === "windows" || page === "controls" || page === "style" ? 420 : 340
-        width: Math.min(Screen.width - bar.width, contentWidth + 40)
-        height: Math.min(bar.height, rightSide ? bar.height : page==="tray" ? 540 : topSheet ? 484 : page === "dock" ? 84 : page === "session" ? 174 : page === "style" ? 550 : page === "controls" ? 510 : page === "apps" ? 412 : page === "windows" ? 530 : 166)
+        // Keep the OS window geometry constant while topSheet tabs animate on GPU to avoid DWM swapchain jitter.
+        width: topSheet ? topMaxWidth : Math.min(Screen.width - bar.width, contentWidth + 40)
+        height: topSheet ? topMaxHeight : Math.min(bar.height, page==="session" ? sessionMenu.pending ? 208 : 620 : rightSide ? bar.height : page==="tray" ? 540 : page === "dock" ? 84 : page === "style" ? 550 : page === "controls" ? 510 : page === "apps" ? launcher.panelHeight : page === "windows" ? 530 : 166)
+        Behavior on height { enabled: panel.page==="apps" && panel.ready && panel.visible; Motion {} }
         x: rightSide ? Screen.width-width : centered ? Math.round((Screen.width - width + bar.width) / 2) : bar.x + bar.width
-        y: bar.y + (rightSide || topSheet ? 0 : page === "windows" ? Math.round((bar.height-height)/2) : bar.height-height)
+        y: bar.y + (page==="notifications" || topSheet ? 0 : page === "windows" || page==="session" ? Math.round((bar.height-height)/2) : bar.height-height)
+        readonly property rect captureRect: topSheet
+            ? Qt.rect(Math.max(0, Math.floor(body.x - 20)), 0, Math.min(width, Math.ceil(body.width + 40)), Math.min(height, Math.ceil(body.height)))
+            : Qt.rect(0, 0, width, height)
         color: "transparent"
         flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
         function dismiss() {
             if (!visible || closing.running) return
+            hoverGrace.stop()
+            hoverClose.stop()
+            hoveredOpen = false
             sheet.stop()
             closing.restart()
         }
-        onActiveChanged: if (!active && !systemBridge.preview) dismiss()
+        onActiveChanged: if (!active && !hoveredOpen && !systemBridge.preview) dismiss()
         Shortcut { sequences: ["Escape"]; onActivated: panel.dismiss() }
-        NumberAnimation {
-            id: sheet; target: body; property: "progress"
-            from: 0; to: 1; duration: services.state.motion ? 385 : 0
-            easing.type: Easing.BezierSpline
-            easing.bezierCurve: [0.2,0,0,1,1,1]
-        }
-        NumberAnimation {
-            id: closing; target: body; property: "progress"
-            to: 0; duration: services.state.motion ? 190 : 0
-            easing.type: Easing.InCubic
+        Motion { id: sheet; target: body; property: "progress"; from: 0; to: 1 }
+        Motion {
+            id: closing; target: body; property: "progress"; kind: Motion.Exit; to: 0
             onFinished: panel.hide()
+        }
+        // Dismiss only when clicking transparent margins outside the GPU-animated Dashboard sheet.
+        MouseArea {
+            anchors.fill: parent
+            visible: panel.topSheet
+            onPressed: mouse => {
+                if (mouse.x < body.x || mouse.x > body.x + body.width || mouse.y > body.y + body.height)
+                    panel.dismiss()
+                else
+                    mouse.accepted = false
+            }
         }
         Rectangle {
             id: body
             property real progress: 1
             color: theme.bg
-            opacity: Math.min(1,progress*3)
-            width: panel.width - (panel.centered ? 40 : 20)
-            height: panel.height - (panel.centered ? 0 : 40)
-            x: panel.rightSide ? 20 + width*(1-progress) : panel.centered ? 20 : -width*(1-progress)
-            y: panel.centered ? (panel.topSheet ? -1 : 1)*height*(1-progress) : 20
-            radius: 30
+            opacity: Math.min(1,progress*1.35)
+            readonly property real offset: Math.max(0,1-progress)
+            HoverHandler {
+                id: bodyHover
+                onHoveredChanged: {
+                    if (hovered) {
+                        hoverGrace.stop()
+                        hoverClose.stop()
+                    } else if (panel.hoveredOpen && !panel.keepHoverOpen && !systemBridge.preview) {
+                        hoverClose.restart()
+                    }
+                }
+            }
+            transform: Scale {
+                origin.x: panel.centered ? body.width/2 : panel.rightSide ? body.width : 0
+                origin.y: panel.centered ? panel.topSheet ? 0 : body.height : body.height/2
+                xScale: panel.centered ? 1-0.06*body.offset : 1+Math.max(0,body.progress-1)
+                yScale: panel.centered ? 1+Math.max(0,body.progress-1) : 1-0.06*body.offset
+            }
+            width: panel.topSheet ? Math.min(panel.width - 40, panel.hubWidth) : panel.width - (panel.centered ? 40 : 20)
+            height: panel.topSheet ? Math.min(panel.height, panel.hubHeight) : panel.height - (panel.centered ? 0 : 40)
+            x: panel.topSheet ? (panel.width - width) / 2 : panel.rightSide ? 20 + width*offset : panel.centered ? 20 : -width*offset
+            y: panel.centered ? (panel.topSheet ? -1 : 1)*height*offset : 20
+            radius: 26
             Rectangle {
                 color: theme.bg
                 width: panel.centered ? parent.width : 32
@@ -344,17 +384,19 @@ Window {
                 }
             }
             Hub {
-                width: 930; height: 484
+                id: hub
+                width: panel.hubWidth; height: panel.hubHeight
                 anchors.horizontalCenter: parent.horizontalCenter
                 transformOrigin: Item.Top
-                scale: Math.min(1,parent.width/930,parent.height/484)
+                scale: Math.min(1,parent.width/width,parent.height/height)
                 visible: panel.topSheet
             }
-            Controls { anchors.fill: parent; visible: panel.page === "controls" || panel.page === "style" }
+            Controls { id: controls; anchors.fill: parent; visible: panel.page === "controls" || panel.page === "style" }
             Session { id: sessionMenu; anchors.fill: parent; visible: panel.page === "session" }
-            Dock { anchors.fill: parent; visible: panel.page === "dock" }
+            Dock { id: dockView; anchors.fill: parent; visible: panel.page === "dock" }
             Launcher { id: launcher; anchors.fill: parent; visible: panel.page === "apps" }
             Column {
+                id: audioView
                 visible: panel.page === "audio"
                 anchors.centerIn: parent; spacing: 10
                 Row {
@@ -373,9 +415,9 @@ Window {
                     }
                 }
             }
-            WindowsPanel { anchors.fill: parent; visible: panel.page === "windows" }
-            Notifications { anchors.fill: parent; visible: panel.rightSide }
-            TrayPanel { anchors.fill: parent; visible: panel.page === "tray" }
+            WindowsPanel { id: windowsView; anchors.fill: parent; visible: panel.page === "windows" }
+            Notifications { id: notificationView; anchors.fill: parent; visible: panel.page === "notifications" }
+            TrayPanel { id: trayView; anchors.fill: parent; visible: panel.page === "tray" }
         }
     }
 }

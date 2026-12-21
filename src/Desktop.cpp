@@ -1,5 +1,9 @@
 #include "Desktop.h"
+#include <QClipboard>
 #include <QCoreApplication>
+#include <QEventLoop>
+#include <QGuiApplication>
+#include <QWindow>
 #include <QImage>
 #include <QDirIterator>
 #include <QNetworkInterface>
@@ -13,6 +17,8 @@
 #include <endpointvolume.h>
 #include <wrl/client.h>
 #include <algorithm>
+#include <cmath>
+#include <optional>
 
 using Microsoft::WRL::ComPtr;
 namespace {
@@ -49,9 +55,144 @@ BOOL CALLBACK collect(HWND w, LPARAM context) {
 quint64 ticks(FILETIME t) {
     return (quint64(t.dwHighDateTime) << 32) | t.dwLowDateTime;
 }
+
+QString readCpuBrand() {
+    wchar_t buf[256]{};
+    DWORD size = sizeof(buf);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE,
+                     L"HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
+                     L"ProcessorNameString", RRF_RT_REG_SZ, nullptr, buf, &size) == ERROR_SUCCESS) {
+        auto s = QString::fromWCharArray(buf).simplified();
+        s.remove(QStringLiteral("(R)")).remove(QStringLiteral("(TM)")).remove(QStringLiteral(" Processor")).remove(QStringLiteral(" CPU"));
+        return s.simplified();
+    }
+    return QStringLiteral("Процессор Windows");
+}
+
+// Safe recursive-descent arithmetic evaluator for Launcher inline calculator.
+struct CalcParser {
+    const QString &s;
+    int pos = 0;
+    bool ok = true;
+
+    void skip() { while (pos < s.size() && s[pos].isSpace()) ++pos; }
+    bool match(QChar c) { skip(); if (pos < s.size() && s[pos] == c) { ++pos; return true; } return false; }
+
+    double expr() {
+        double v = term();
+        while (ok) {
+            if (match('+')) v += term();
+            else if (match('-')) v -= term();
+            else break;
+        }
+        return v;
+    }
+
+    double term() {
+        double v = power();
+        while (ok) {
+            if (match('*')) v *= power();
+            else if (match('/')) {
+                double d = power();
+                if (std::abs(d) < 1e-15) { ok = false; return 0; }
+                v /= d;
+            } else if (match('%')) {
+                double d = power();
+                if (std::abs(d) < 1e-15) { ok = false; return 0; }
+                v = std::fmod(v, d);
+            } else break;
+        }
+        return v;
+    }
+
+    double power() {
+        double base = unary();
+        if (ok && match('^')) return std::pow(base, power());
+        return base;
+    }
+
+    double unary() {
+        if (match('+')) return unary();
+        if (match('-')) return -unary();
+        return primary();
+    }
+
+    double primary() {
+        skip();
+        if (match('(')) {
+            double v = expr();
+            if (!match(')')) ok = false;
+            return v;
+        }
+        if (pos < s.size() && s[pos].isLetter()) {
+            int start = pos;
+            while (pos < s.size() && s[pos].isLetter()) ++pos;
+            const auto name = s.mid(start, pos - start).toLower();
+            if (name == "pi") return 3.14159265358979323846;
+            if (name == "e") return 2.71828182845904523536;
+            ok = false;
+            return 0;
+        }
+        int start = pos;
+        bool dot = false;
+        while (pos < s.size() && (s[pos].isDigit() || (!dot && (s[pos] == '.' || s[pos] == ',')))) {
+            if (s[pos] == '.' || s[pos] == ',') dot = true;
+            ++pos;
+        }
+        if (pos == start) { ok = false; return 0; }
+        bool parsed = false;
+        auto token = s.mid(start, pos - start);
+        token.replace(',', '.');
+        double v = token.toDouble(&parsed);
+        if (!parsed) ok = false;
+        return v;
+    }
+};
+
+std::optional<QString> evaluateCalc(const QString &raw) {
+    QString q = raw.trimmed();
+    if (q.isEmpty()) return std::nullopt;
+    const bool explicitCalc = q.startsWith('=');
+    if (explicitCalc) q = q.mid(1).trimmed();
+    if (q.isEmpty()) return std::nullopt;
+    if (!explicitCalc) {
+        bool hasDigit = false, hasOp = false;
+        for (QChar ch : q) {
+            if (ch.isDigit()) hasDigit = true;
+            else if (QStringLiteral("+-*/%^").contains(ch)) hasOp = true;
+            else if (!ch.isSpace() && ch != '(' && ch != ')' && ch != '.' && ch != ',') return std::nullopt;
+        }
+        if (!hasDigit || !hasOp) return std::nullopt;
+    }
+    CalcParser p{q};
+    double val = p.expr();
+    p.skip();
+    if (!p.ok || p.pos != q.size() || !std::isfinite(val)) return std::nullopt;
+    if (std::abs(val) < 1e-12) val = 0;
+    const double rounded = std::round(val);
+    if (std::abs(val - rounded) < 1e-9 && std::abs(rounded) < 1e15)
+        return QString::number(static_cast<qint64>(rounded));
+    return QString::number(val, 'g', 10);
+}
+
+int rankApp(const QString &name, const QString &query) {
+    if (query.isEmpty()) return 0;
+    const auto lower = name.toLower();
+    if (lower == query) return 0;
+    if (lower.startsWith(query)) return 1;
+    const int idx = lower.indexOf(query);
+    if (idx > 0 && !lower[idx - 1].isLetterOrNumber()) return 2;
+    if (idx >= 0) return 3;
+    int qi = 0;
+    for (int i = 0; i < lower.size() && qi < query.size(); ++i)
+        if (lower[i] == query[qi]) ++qi;
+    return qi == query.size() ? 4 : -1;
+}
 }
 
 Desktop::Desktop(bool preview) : tiling(preview || QCoreApplication::arguments().contains("--smoke")), demo(preview) {
+    cpuBrand = readCpuBrand();
+    cpuThreads = int(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
     if (!demo) {
         for (const auto &folder : QStandardPaths::standardLocations(QStandardPaths::ApplicationsLocation)) {
             QDirIterator it(folder, {"*.lnk"}, QDir::Files, QDirIterator::Subdirectories);
@@ -89,10 +230,17 @@ bool Desktop::attach(QQuickWindow *bar) {
     if (!registered) return false;
     qApp->installNativeEventFilter(this);
     connect(qApp, &QCoreApplication::aboutToQuit, this, &Desktop::release);
-    if (!RegisterHotKey(data.hWnd, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE))
-        qWarning("Ctrl+Alt+Space unavailable");
-    if (!RegisterHotKey(data.hWnd, 2, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 'N'))
-        qWarning("Ctrl+Alt+N unavailable");
+    struct Hotkey { int id; UINT vk; const char *label; };
+    for (const auto &hk : {
+             Hotkey{1, VK_SPACE, "Ctrl+Alt+Space"},
+             Hotkey{2, 'N', "Ctrl+Alt+N"},
+             Hotkey{3, 'D', "Ctrl+Alt+D"},
+             Hotkey{4, 'P', "Ctrl+Alt+P"},
+             Hotkey{5, 'B', "Ctrl+Alt+B"},
+         }) {
+        if (!RegisterHotKey(data.hWnd, hk.id, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, hk.vk))
+            qWarning("%s unavailable", hk.label);
+    }
     tray.hWnd = data.hWnd;
     tray.uID = 1;
     tray.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
@@ -107,8 +255,7 @@ bool Desktop::attach(QQuickWindow *bar) {
 void Desktop::release() {
     if (!data.hWnd) return;
     qApp->removeNativeEventFilter(this);
-    UnregisterHotKey(data.hWnd, 1);
-    UnregisterHotKey(data.hWnd, 2);
+    for (int id = 1; id <= 5; ++id) UnregisterHotKey(data.hWnd, id);
     Shell_NotifyIconW(NIM_DELETE,&tray);
     if (tray.hIcon) DestroyIcon(tray.hIcon);
     if (registered) SHAppBarMessage(ABM_REMOVE, &data);
@@ -128,20 +275,25 @@ void Desktop::place() {
                  data.rc.bottom - data.rc.top, SWP_NOZORDER | SWP_NOACTIVATE);
 }
 
-bool Desktop::nativeEventFilter(const QByteArray &, void *message, qintptr *) {
+bool Desktop::nativeEventFilter(const QByteArray &eventType, void *message, qintptr *) {
+    if (eventType != "windows_generic_MSG") return false;
     const auto m = static_cast<MSG *>(message);
     if (m->hwnd != data.hWnd) return false;
     if (m->message == callback+1) {
-        if (m->lParam == WM_LBUTTONUP) emit toggle("dash");
-        if (m->lParam == WM_RBUTTONUP) emit toggle("controls");
+        if (m->lParam == WM_LBUTTONUP) { emit toggle("dash"); return true; }
+        if (m->lParam == WM_RBUTTONUP) { emit toggle("controls"); return true; }
     } else if (m->message == restart) {
         Shell_NotifyIconW(NIM_ADD,&tray);
         registered = SHAppBarMessage(ABM_NEW, &data) != 0;
         place();
-    } else if (m->message == WM_HOTKEY && m->wParam == 1) {
-        emit toggle("apps");
-    } else if (m->message == WM_HOTKEY && m->wParam == 2) {
-        emit toggle("notifications");
+    } else if (m->message == WM_HOTKEY) {
+        static const QMap<WPARAM, QString> pages{
+            {1, "apps"}, {2, "notifications"}, {3, "dash"}, {4, "session"}, {5, "dock"}
+        };
+        if (pages.contains(m->wParam)) {
+            emit toggle(pages.value(m->wParam));
+            return true;
+        }
     } else if (m->message == WM_DISPLAYCHANGE || m->message == WM_DPICHANGED ||
                (m->message == callback && m->wParam == ABN_POSCHANGED && !placing)) {
         QTimer::singleShot(100, this, &Desktop::place);
@@ -188,25 +340,43 @@ void Desktop::sample() {
     const auto total = ticks(kernel) + ticks(user);
     if (total > prevTotal)
         metrics["cpu"] = qBound(0, qRound(100.0 - 100.0 * (ticks(idle) - prevIdle) / (total - prevTotal)), 100);
+    else if (!metrics.contains("cpu"))
+        metrics["cpu"] = 0;
     prevTotal = total;
     prevIdle = ticks(idle);
     MEMORYSTATUSEX memory{sizeof(memory)};
     GlobalMemoryStatusEx(&memory);
+    metrics["uptime"] = demo ? 83 : int(GetTickCount64()/60000);
+    metrics["cpuName"] = cpuBrand;
+    metrics["cpuCores"] = cpuThreads;
     metrics["ram"] = int(memory.dwMemoryLoad);
+    const double gb = 1024.0 * 1024.0 * 1024.0;
+    const double ramTotal = double(memory.ullTotalPhys) / gb;
+    const double ramUsed = double(memory.ullTotalPhys - memory.ullAvailPhys) / gb;
+    metrics["ramTotalGb"] = std::round(ramTotal * 10.0) / 10.0;
+    metrics["ramUsedGb"] = std::round(ramUsed * 10.0) / 10.0;
     const auto disk = QStorageInfo::root();
     metrics["disk"] = disk.bytesTotal() > 0 ? qRound(100.0 * (1.0 - double(disk.bytesAvailable()) / disk.bytesTotal())) : 0;
+    metrics["diskTotalGb"] = disk.bytesTotal() > 0 ? std::round(double(disk.bytesTotal()) / gb * 10.0) / 10.0 : 0.0;
+    metrics["diskUsedGb"] = disk.bytesTotal() > 0 ? std::round(double(disk.bytesTotal() - disk.bytesAvailable()) / gb * 10.0) / 10.0 : 0.0;
+    auto rootPath = QDir::toNativeSeparators(disk.rootPath());
+    if (rootPath.endsWith('\\')) rootPath.chop(1);
+    metrics["diskRoot"] = rootPath.isEmpty() ? QStringLiteral("C:") : rootPath;
     SYSTEM_POWER_STATUS power{};
-    metrics["battery"] = GetSystemPowerStatus(&power) && power.BatteryLifePercent <= 100
-                         && !(power.BatteryFlag & 128) ? int(power.BatteryLifePercent) : -1;
-    QString network;
+    const bool hasBattery = GetSystemPowerStatus(&power) && power.BatteryLifePercent <= 100 && !(power.BatteryFlag & 128);
+    metrics["battery"] = hasBattery ? int(power.BatteryLifePercent) : -1;
+    metrics["charging"] = hasBattery && power.ACLineStatus == 1;
+    QString network, networkName;
     for (const auto &iface : QNetworkInterface::allInterfaces()) {
         if (iface.flags().testFlag(QNetworkInterface::IsRunning) &&
             (iface.type() == QNetworkInterface::Ethernet || iface.type() == QNetworkInterface::Wifi)) {
             network = iface.type() == QNetworkInterface::Wifi ? "wifi" : "lan";
+            networkName = iface.humanReadableName();
             if (network == "wifi") break;
         }
     }
     metrics["network"] = network;
+    metrics["networkName"] = networkName;
     float level = 0;
     BOOL muted = false;
     auto audio = speaker();
@@ -248,10 +418,71 @@ QStringList Desktop::shortcuts() const {
 
 QVariantList Desktop::search(const QString &query) const {
     QVariantList results;
-    for (int i = 0; i < apps.size(); ++i)
-        if (apps[i].name.contains(query.trimmed(), Qt::CaseInsensitive))
-            results.append(QVariantMap{{"name", apps[i].name}, {"index", i}});
+    const auto trimmed = query.trimmed();
+    if (const auto calc = evaluateCalc(trimmed)) {
+        results.append(QVariantMap{{"kind", "calc"}, {"name", "= " + *calc},
+                                   {"value", *calc}, {"index", -1},
+                                   {"folder", QStringLiteral("Калькулятор · Enter копирует результат")}});
+        if (trimmed.startsWith('=')) return results;
+    }
+    const auto lower = trimmed.toLower();
+    struct Scored { int rank; int idx; };
+    QList<Scored> matches;
+    for (int i = 0; i < apps.size(); ++i) {
+        const int r = rankApp(apps[i].name, lower);
+        if (r >= 0) matches.append({r, i});
+    }
+    std::stable_sort(matches.begin(), matches.end(), [](const Scored &a, const Scored &b) {
+        return a.rank < b.rank;
+    });
+    for (const auto &m : matches)
+        results.append(QVariantMap{{"kind", "app"}, {"name", apps[m.idx].name}, {"index", m.idx},
+                                   {"folder", demo ? QStringLiteral("Windows") : QFileInfo(apps[m.idx].path).dir().dirName()}});
     return results;
+}
+
+void Desktop::copyText(const QString &text) const {
+    if (auto clip = QGuiApplication::clipboard()) clip->setText(text);
+}
+
+void Desktop::focusPanel(QQuickWindow *window) const {
+    if (demo || !window) return;
+    if (auto hwnd = reinterpret_cast<HWND>(window->winId())) {
+        ShowWindow(hwnd, SW_SHOW);
+        SetForegroundWindow(hwnd);
+    }
+}
+
+bool Desktop::test() {
+    auto check = [](const QString &expr, const QString &expected) {
+        auto v = evaluateCalc(expr);
+        return v.has_value() && *v == expected;
+    };
+    if (!check("2+2", "4") || !check("= 1920 / 16 * 9", "1080") ||
+        !check("(10 + 5) * 2 - 4", "26") || !check("= 2^10", "1024")) return false;
+    if (evaluateCalc("10 / 0").has_value() || evaluateCalc("hello").has_value()) return false;
+    if (rankApp("Telegram", "tel") != 1 || rankApp("Visual Studio Code", "code") != 2 ||
+        rankApp("Notepad", "npd") != 4 || rankApp("Notepad", "xyz") != -1) return false;
+    // Verify posted WM_HOTKEY messages fire toggle() exactly once (not twice via dispatcher+generic).
+    QWindow dummy;
+    dummy.setFlags(Qt::Tool | Qt::FramelessWindowHint);
+    dummy.setGeometry(-200, -200, 10, 10);
+    dummy.create();
+    HWND hwnd = reinterpret_cast<HWND>(dummy.winId());
+    if (!hwnd) return false;
+    Desktop bridge(true);
+    bridge.data.hWnd = hwnd;
+    QStringList received;
+    QObject::connect(&bridge, &Desktop::toggle, [&](const QString &page) { received << page; });
+    qApp->installNativeEventFilter(&bridge);
+    for (WPARAM id = 1; id <= 5; ++id) PostMessageW(hwnd, WM_HOTKEY, id, 0);
+    QEventLoop loop;
+    QTimer::singleShot(80, &loop, &QEventLoop::quit);
+    loop.exec();
+    qApp->removeNativeEventFilter(&bridge);
+    bridge.data.hWnd = nullptr;
+    const QStringList expected{"apps", "notifications", "dash", "session", "dock"};
+    return received == expected;
 }
 
 bool Desktop::launch(int index) {

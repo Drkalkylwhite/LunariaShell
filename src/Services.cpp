@@ -4,6 +4,10 @@
 #include <QImageReader>
 #include <QJsonDocument>
 #include <QNetworkReply>
+#include <QPainter>
+#include <QPainterPath>
+#include <QStandardPaths>
+#include <QUrl>
 #include <QUrlQuery>
 #include <QtConcurrentRun>
 #include <QProcess>
@@ -121,37 +125,68 @@ Services::Services(bool preview)
         state[key] = preview || prefs.value(key,true).toBool();
     state["user"] = preview ? QStringLiteral("Caelestia") : qEnvironmentVariable("USERNAME","Windows");
     state["light"] = !preview && prefs.value("light",false).toBool();
-    state["city"] = preview ? QString() : prefs.value("city","").toString();
+    state["city"] = preview ? QStringLiteral("Кавасаки") : prefs.value("city","").toString();
+    const auto avatarFile = QFileInfo(prefs.fileName()).dir().filePath("avatar.png");
+    state["avatar"] = !preview && QFileInfo::exists(avatarFile)
+        ? QUrl::fromLocalFile(avatarFile).toString() + "?" + QString::number(QFileInfo(avatarFile).lastModified().toMSecsSinceEpoch())
+        : QString();
+    if (preview) {
+        weather["name"] = QStringLiteral("Кавасаки, Япония");
+        weather["temperature_2m"] = 12.4;
+        weather["apparent_temperature"] = 10.2;
+        weather["relative_humidity_2m"] = 62;
+        weather["wind_speed_10m"] = 11.4;
+        weather["weather_code"] = 2;
+        weather["sunrise"] = QStringLiteral("06:48");
+        weather["sunset"] = QStringLiteral("16:32");
+        QVariantList days;
+        const auto today = QDate::currentDate();
+        const int codes[7] = {2, 0, 1, 61, 3, 0, 2};
+        const int mins[7] = {6, 5, 7, 8, 6, 4, 5};
+        const int maxs[7] = {13, 15, 14, 11, 12, 14, 15};
+        for (int i = 0; i < 7; ++i)
+            days << QVariantMap{{"date", today.addDays(i).toString(Qt::ISODate)},
+                                {"code", codes[i]}, {"min", mins[i]}, {"max", maxs[i]}};
+        weather["forecast"] = days;
+    }
     connect(&track,&QFutureWatcher<QVariantMap>::finished,this,[this] {
         auto latest = track.result();
         if (latest != media) {
-            if (!latest.value("title").toString().isEmpty() && latest.value("title") != media.value("title"))
+            if (mediaInitialized && !latest.value("title").toString().isEmpty() && latest.value("title") != media.value("title"))
                 emit notice("Музыка · " + latest.value("title").toString());
             media = latest;
             emit mediaChanged();
         }
+        mediaInitialized = true;
     });
     connect(&meter,&QTimer::timeout,this,[this] {
         peak = soundLevel();
         emit peakChanged();
     });
     connect(&poll,&QTimer::timeout,this,&Services::update);
+    connect(&desktopPoll,&QTimer::timeout,this,&Services::pollDesktops);
     connect(&forecastTimer,&QTimer::timeout,this,[this]{ forecast(state["city"].toString()); });
     update();
     if (!demo) {
         poll.start(1400);
+        desktopPoll.start(260);
         forecastTimer.start(1800000);
         if (!state["city"].toString().isEmpty()) forecast(state["city"].toString());
     }
 }
 
-void Services::update() {
+void Services::pollDesktops() {
+    if (target >= 0) return;
     const auto [count,current] = demo ? QPair<int,int>{3,1} : desktops();
     if (state["count"] != count || state["current"] != current) {
         state["count"] = count;
         state["current"] = current;
         emit changed();
     }
+}
+
+void Services::update() {
+    pollDesktops();
     wchar_t file[4096]{};
     SystemParametersInfoW(SPI_GETDESKWALLPAPER,4096,file,0);
     auto path = QString::fromWCharArray(file);
@@ -226,12 +261,51 @@ void Services::chooseWallpaper() {
     }
 }
 
+void Services::chooseAvatar() {
+    if (demo) return;
+    wchar_t path[4096]{};
+    OPENFILENAMEW dialog{sizeof(dialog)};
+    dialog.lpstrFile = path;
+    dialog.nMaxFile = 4096;
+    dialog.lpstrFilter = L"Изображения\0*.png;*.jpg;*.jpeg;*.bmp;*.webp\0";
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+    if (!GetOpenFileNameW(&dialog)) return;
+    QImage src(QString::fromWCharArray(path));
+    if (src.isNull()) { emit notice("Не удалось открыть изображение"); return; }
+    QImage circle(176, 176, QImage::Format_ARGB32_Premultiplied);
+    circle.fill(Qt::transparent);
+    QPainter paint(&circle);
+    paint.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+    QPainterPath clip;
+    clip.addEllipse(QRectF(0, 0, 176, 176));
+    paint.setClipPath(clip);
+    const int side = qMin(src.width(), src.height());
+    paint.drawImage(circle.rect(), src, QRect((src.width() - side) / 2, (src.height() - side) / 2, side, side));
+    paint.end();
+    const auto dir = QFileInfo(prefs.fileName()).dir();
+    QDir().mkpath(dir.absolutePath());
+    const auto targetFile = dir.filePath("avatar.png");
+    if (circle.save(targetFile, "PNG")) {
+        state["avatar"] = QUrl::fromLocalFile(targetFile).toString() + "?" + QString::number(QDateTime::currentMSecsSinceEpoch());
+        emit changed();
+        emit notice("Аватар обновлён");
+    }
+}
+
 void Services::workspace(int index) {
     if (demo || target >= 0) return;
     auto [count,current] = desktops();
-    if (index == count) { chord('D',true); return; }
+    if (index == count) {
+        chord('D',true);
+        QTimer::singleShot(260,this,&Services::pollDesktops);
+        return;
+    }
     if (current < 0) { shortcut("tasks"); return; }
     if (index < 0 || index >= count || index == current) return;
+    // Optimistically animate the workspace pill immediately while Win+Ctrl+Arrows step through.
+    state["count"] = count;
+    state["current"] = index;
+    emit changed();
     target = index;
     attempts = 0;
     switchStep();
@@ -239,22 +313,24 @@ void Services::workspace(int index) {
 
 void Services::switchStep() {
     auto [count,current] = desktops();
-    if (target >= count || current == target || current < 0 || ++attempts > count+1) {
+    if (target >= count || current == target || current < 0 || ++attempts > count+2) {
         target = -1;
-        update();
+        pollDesktops();
         return;
     }
     chord(current < target ? VK_RIGHT : VK_LEFT,true);
-    QTimer::singleShot(520,this,&Services::switchStep);
+    QTimer::singleShot(210,this,&Services::switchStep);
 }
 
 void Services::shortcut(QString name) {
     if (demo) return;
-    if (name == "tasks") chord(VK_TAB);
-    if (name == "notifications") chord('N');
-    if (name == "quick") chord('A');
-    if (name == "explorer") chord('E');
-    if (name == "tray") chord('B');
+    QTimer::singleShot(70, this, [name] {
+        if (name == "tasks") chord(VK_TAB);
+        if (name == "notifications") chord('N');
+        if (name == "quick") chord('A');
+        if (name == "explorer") chord('E');
+        if (name == "tray") chord('B');
+    });
 }
 
 void Services::play(QString command) {
@@ -320,6 +396,9 @@ void Services::request(QUrl url, bool geocode, int token) {
                 QUrlQuery query;
                 for (auto k : {"latitude","longitude"}) query.addQueryItem(k,place[k].toString());
                 query.addQueryItem("current","temperature_2m,apparent_temperature,wind_speed_10m,relative_humidity_2m,weather_code");
+                query.addQueryItem("daily","weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset");
+                query.addQueryItem("timezone","auto");
+                query.addQueryItem("forecast_days","7");
                 next.setQuery(query);
                 request(next,false,token);
                 return;
@@ -329,6 +408,21 @@ void Services::request(QUrl url, bool geocode, int token) {
             if (current.isEmpty()) weather["status"] = "Нет данных";
             else {
                 weather.insert(current);
+                const auto daily = data["daily"].toMap();
+                const auto times = daily["time"].toList();
+                const auto codes = daily["weather_code"].toList();
+                const auto mins = daily["temperature_2m_min"].toList();
+                const auto maxs = daily["temperature_2m_max"].toList();
+                const auto sunrises = daily["sunrise"].toList();
+                const auto sunsets = daily["sunset"].toList();
+                if (!sunrises.isEmpty()) weather["sunrise"] = sunrises.first().toString().section('T', 1, 1).left(5);
+                if (!sunsets.isEmpty()) weather["sunset"] = sunsets.first().toString().section('T', 1, 1).left(5);
+                QVariantList forecast;
+                const int n = qMin(7, qMin(times.size(), qMin(codes.size(), qMin(mins.size(), maxs.size()))));
+                for (int i = 0; i < n; ++i)
+                    forecast << QVariantMap{{"date", times[i].toString()}, {"code", codes[i].toInt()},
+                                            {"min", qRound(mins[i].toDouble())}, {"max", qRound(maxs[i].toDouble())}};
+                weather["forecast"] = forecast;
                 weather["status"] = "";
             }
         }

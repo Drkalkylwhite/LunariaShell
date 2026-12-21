@@ -84,7 +84,10 @@ QString picture(IUIAutomationElement *item, HWND host) {
 
 bool menu(IUIAutomationElement *item, HWND host) {
     ComPtr<IUIAutomationElement3> el;
-    if (SUCCEEDED(item->QueryInterface(IID_PPV_ARGS(&el))) && el && el->ShowContextMenu()==S_OK) return true;
+    if (SUCCEEDED(item->QueryInterface(IID_PPV_ARGS(&el))) && el && el->ShowContextMenu()==S_OK) {
+        Sleep(120);
+        return true;
+    }
     RECT rc{}; POINT point{}, before{};
     if (!bounds(item,host,rc,point) || !GetCursorPos(&before)) return false;
     if (!SetCursorPos(point.x,point.y)) return false;
@@ -111,10 +114,15 @@ struct TrayAccess {
         access=CreateEventW(nullptr,TRUE,TRUE,L"Local\\CaelestiaWin.ReadTray");
         if (!access) return;
         SetEvent(access);
+        Sleep(25);
         if (!IsWindowVisible(host)) {
             ShowWindowAsync(host,SW_SHOWNOACTIVATE);
             for (int i=0;i<20 && !IsWindowVisible(host);++i) Sleep(15);
             Sleep(180);
+            if (!IsWindowVisible(host)) {
+                ShowWindowAsync(host,SW_SHOWNOACTIVATE);
+                Sleep(80);
+            }
         }
     }
     ~TrayAccess() {
@@ -132,6 +140,7 @@ QVariantList enumerate(bool expand, QVariantMap target, bool context) {
     ComPtr<IUIAutomation> uia;
     if (FAILED(CoCreateInstance(CLSID_CUIAutomation,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&uia)))) return {};
     const HWND task=FindWindowW(L"Shell_TrayWnd",nullptr);
+    if (!task) { qWarning("Shell_TrayWnd not found on current desktop"); return {}; }
     TrayAccess access(task);
     auto visible=buttons(uia.Get(),task);
     Element chevron;

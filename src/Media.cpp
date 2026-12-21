@@ -5,6 +5,8 @@
 #include <QVariantMap>
 #include <QImage>
 #include <QBuffer>
+#include <QPainter>
+#include <QPainterPath>
 
 QVariantMap readTrack(const QString &command, const QVariantMap &previous) {
     using namespace winrt::Windows::Media::Control;
@@ -21,6 +23,7 @@ QVariantMap readTrack(const QString &command, const QVariantMap &previous) {
         auto details = session.TryGetMediaPropertiesAsync().get();
         auto line = session.GetTimelineProperties();
         result["title"] = QString::fromWCharArray(details.Title().c_str());
+        result["album"] = QString::fromWCharArray(details.AlbumTitle().c_str());
         result["artist"] = QString::fromWCharArray(details.Artist().c_str());
         result["playing"] = session.GetPlaybackInfo().PlaybackStatus() ==
             GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
@@ -44,8 +47,18 @@ QVariantMap readTrack(const QString &command, const QVariantMap &previous) {
                         QByteArray jpg;
                         QBuffer buffer(&jpg);
                         buffer.open(QIODevice::WriteOnly);
-                        image.scaled(360,360,Qt::KeepAspectRatio,Qt::SmoothTransformation).save(&buffer,"JPEG",90);
-                        result["cover"] = QStringLiteral("data:image/jpeg;base64,") + QString::fromLatin1(jpg.toBase64());
+                        QImage disc(360,360,QImage::Format_ARGB32_Premultiplied);
+                        disc.fill(Qt::transparent);
+                        QPainter paint(&disc);
+                        paint.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+                        QPainterPath edge;
+                        edge.addEllipse(QRectF(0,0,360,360));
+                        paint.setClipPath(edge);
+                        const int side=qMin(image.width(),image.height());
+                        paint.drawImage(disc.rect(),image,QRect((image.width()-side)/2,(image.height()-side)/2,side,side));
+                        paint.end();
+                        disc.save(&buffer,"PNG");
+                        result["cover"] = QStringLiteral("data:image/png;base64,") + QString::fromLatin1(jpg.toBase64());
                     }
                 }
             } catch (const winrt::hresult_error &) { /* Metadata works without a thumbnail. */ }

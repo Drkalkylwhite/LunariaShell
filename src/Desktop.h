@@ -34,10 +34,13 @@ public:
     QStringList shortcuts() const;
     Q_INVOKABLE QVariantList search(const QString &query) const;
     Q_INVOKABLE bool launch(int index);
+    Q_INVOKABLE void copyText(const QString &text) const;
+    Q_INVOKABLE void focusPanel(QQuickWindow *window) const;
     Q_INVOKABLE void volume(int value);
     Q_INVOKABLE void mute();
     Q_INVOKABLE void settings(const QString &page);
     Q_INVOKABLE void lock();
+    static bool test();
 signals:
     void windowsChanged();
     void statsChanged();
@@ -62,5 +65,7 @@ private:
     QString activeTitle;
     int current = -1;
     QVariantMap metrics;
+    QString cpuBrand;
+    int cpuThreads = 0;
     quint64 prevIdle = 0, prevTotal = 0;
 };

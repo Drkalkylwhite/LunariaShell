@@ -12,11 +12,12 @@ Rectangle {
     signal scrolled(int delta)
     implicitWidth: caption ? content.width + 28 : 38
     implicitHeight: 38
-    radius: height / 2
+    radius: hit.pressed ? Math.min(height*0.32,14) : height / 2
+    Behavior on radius { Motion { kind: Motion.Fast } }
     color: chosen ? ink : hit.containsMouse ? theme.hover : base
     scale: hit.pressed ? 0.94 : 1
     opacity: enabled ? 1 : 0.42
-    Behavior on scale { NumberAnimation { duration: services.state.motion ? 110 : 0 } }
+    Behavior on scale { Motion { kind: Motion.Fast } }
     Behavior on color { ColorAnimation { duration: services.state.motion ? 140 : 0 } }
     Accessible.role: Accessible.Button
     Accessible.name: hint

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(CaelestiaWin VERSION 0.4.0 LANGUAGES CXX)
+project(CaelestiaWin VERSION 0.5.0 LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 20)
 find_package(Qt6 6.8 REQUIRED COMPONENTS Quick Svg Network Concurrent)
 qt_standard_project_setup(REQUIRES 6.8)
@@ -20,4 +20,5 @@ target_link_libraries(CaelestiaWin PRIVATE Qt6::Quick Qt6::Svg Qt6::Network Qt6:
 qt_add_resources(CaelestiaWin fonts PREFIX "/" FILES
     assets/Sans.ttf assets/MaterialSymbolsRounded.ttf assets/logo.svg)
 qt_add_resources(CaelestiaWin ui PREFIX "/" FILES
+    qml/Motion.qml qml/UsageRing.qml qml/Record.qml qml/Companion.qml qml/Workspaces.qml
     qml/Main.qml qml/Dashboard.qml qml/Launcher.qml qml/Action.qml qml/Label.qml qml/Icon.qml qml/Hub.qml qml/Edges.qml qml/Controls.qml qml/Session.qml qml/Dock.qml qml/Notifications.qml qml/TrayPanel.qml qml/WindowsPanel.qml)

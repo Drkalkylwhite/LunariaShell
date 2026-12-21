@@ -45,7 +45,18 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR args,int) {
     const auto name=L"Local\\CaelestiaWin.RestoreTaskbar";
     if (!_wcsicmp(args,L"--restore")) {
         HANDLE signal=OpenEventW(EVENT_MODIFY_STATE,FALSE,name);
-        if (signal) {SetEvent(signal); CloseHandle(signal);}
+        if (signal) {
+            SetEvent(signal);
+            CloseHandle(signal);
+        } else {
+            APPBARDATA data{sizeof(data)};
+            data.hWnd=FindWindowW(L"Shell_TrayWnd",nullptr);
+            const auto state=SHAppBarMessage(ABM_GETSTATE,&data);
+            if (state&ABS_AUTOHIDE) {
+                data.lParam=state&~ABS_AUTOHIDE;
+                SHAppBarMessage(ABM_SETSTATE,&data);
+            }
+        }
         taskbars(true);
         return 0;
     }

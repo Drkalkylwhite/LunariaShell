@@ -5,9 +5,45 @@ Item {
     readonly property var pages: ["dash","music","resources","weather"]
     readonly property var track: services.media
     readonly property var forecast: services.weather
-    readonly property bool metering: panel.visible && panel.page === "music"
+    readonly property var ru: Qt.locale("ru_RU")
+    function weatherIcon(code) {
+        const c = code || 0
+        if (c <= 1) return "sunny"
+        if (c === 2) return "partly_cloudy_day"
+        if (c <= 48) return "cloud"
+        if ((c >= 71 && c <= 77) || (c >= 85 && c <= 86)) return "weather_snowy"
+        if (c >= 95) return "thunderstorm"
+        return "rainy"
+    }
+    function weatherDesc(code) {
+        const c = code || 0
+        if (c === 0) return "Ясно"
+        if (c <= 2) return "Переменная облачность"
+        if (c === 3) return "Пасмурно"
+        if (c <= 48) return "Туман"
+        if (c <= 57) return "Морось"
+        if (c <= 67) return "Дождь"
+        if (c <= 77) return "Снег"
+        if (c <= 82) return "Ливень"
+        if (c <= 86) return "Снегопад"
+        return "Гроза"
+    }
+    function dayName(iso, idx) {
+        if (idx === 0) return "Сегодня"
+        const parts = (iso || "").split("-")
+        if (parts.length !== 3) return ""
+        const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]))
+        return ru.toString(d, "ddd")
+    }
+    function dayShortDate(iso) {
+        const parts = (iso || "").split("-")
+        if (parts.length !== 3) return ""
+        const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]))
+        return ru.toString(d, "d MMM").replace(".", "")
+    }
+    readonly property bool metering: panel.visible && panel.page === "music" && services.state.motion
     onMeteringChanged: services.listen(metering)
-    property var samples: Array(62).fill(0)
+    property var samples: Array(48).fill(0)
     property var history: [[],[],[]]
     Connections {
         target: services
@@ -21,123 +57,375 @@ Item {
             hub.history = ["cpu","ram","disk"].map((k,i)=>hub.history[i].slice(-79).concat([systemBridge.stats[k]]))
         }
     }
-    Row {
-        x: 18; y: 12; spacing: 4
+    readonly property int selected: Math.max(0,pages.indexOf(panel.page))
+    property real pagePosition: selected
+    readonly property bool moving: move.running
+    readonly property bool textInputActive: city.activeFocus
+    Behavior on pagePosition {
+        enabled: panel.visible && panel.topSheet && panel.ready
+        Motion { id: move; kind: Motion.Standard; factor: 0.9 }
+    }
+    function step(delta) {
+        const next=Math.max(0,Math.min(pages.length-1,selected+delta))
+        if (next!==selected) panel.page=pages[next]
+    }
+    Shortcut { sequence: "Ctrl+Tab"; enabled: hub.visible; onActivated: hub.step(1) }
+    Shortcut { sequence: "Ctrl+Shift+Tab"; enabled: hub.visible; onActivated: hub.step(-1) }
+    Item {
+        id: tabs
+        x: 16; y: 12; width: parent.width-32; height: 60
+        readonly property real tabWidth: width/4
         Repeater {
+            id: buttons
             model: ["Обзор","Музыка","Ресурсы","Погода"]
-            Action {
-                width: 220; height: 42
-                glyph: ["dashboard","queue_music","speed","cloud"][index]
-                caption: modelData
-                chosen: panel.page === hub.pages[index]
-                onClicked: panel.page = hub.pages[index]
-            }
-        }
-    }
-    Dashboard { y: 58; width: parent.width; height: 426; visible: panel.page === "dash" }
-    Rectangle {
-        x: 169; y: 102; width: 592; height: 328; radius: 26
-        color: theme.card; visible: panel.page === "music"
-        Icon { y: 22; anchors.horizontalCenter: parent.horizontalCenter; text: "album"; font.pixelSize: 48; color: theme.tertiary }
-        Label {
-            x: 24; y: 78; width: 544; horizontalAlignment: Text.AlignHCenter
-            text: hub.track.title || (hub.track.error ? "Нет доступа к медиасессии" : "Нет активного плеера")
-            font.pixelSize: 23; font.weight: Font.DemiBold
-        }
-        Label {
-            x: 24; y: 114; width: 544; horizontalAlignment: Text.AlignHCenter
-            color: theme.dim; text: hub.track.artist || (hub.track.title ? "" : "Включите музыку в приложении или браузере")
-        }
-        Row {
-            anchors.horizontalCenter: parent.horizontalCenter; y: 144
-            height: 72; spacing: 3
-            Repeater {
-                model: 62
-                Rectangle {
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 5; height: 5 + 65 * (hub.samples[index] || 0)
-                    radius: 3; color: Qt.tint(theme.primary,Qt.alpha(theme.tertiary,index/62))
-                    Behavior on height { NumberAnimation { duration: 50 } }
-                }
-            }
-        }
-        Row {
-            anchors.horizontalCenter: parent.horizontalCenter; y: 235; spacing: 14
-            Repeater {
-                model: ["previous","play","next"]
-                Action {
-                    enabled: !!hub.track.title
-                    glyph: ["skip_previous",hub.track.playing ? "pause" : "play_arrow","skip_next"][index]
-                    width: index === 1 ? 104 : 62; height: 60
-                    chosen: index === 1; base: theme.hover
-                    onClicked: services.play(modelData)
-                }
-            }
-        }
-    }
-    Column {
-        visible: panel.page === "resources"; spacing: 10; x: 169; y: 102
-        Repeater {
-            model: ["cpu","ram","disk"]
             Rectangle {
-                width: 592; height: 102; color: theme.card; radius: 24
-                property color accent: [theme.primary,theme.secondary,theme.tertiary][index]
-                Label { x: 24; y: 17; text: ["Процессор","Память","Диск"][index]; color: theme.dim }
-                Label { x: 24; y: 42; text: bar.stats[modelData]+"%"; font.pixelSize: 32; color: parent.accent }
-                Canvas {
-                    x: 168; y: 17; width: 398; height: 68
-                    property var dataPoints: hub.history[index]
-                    property color ink: parent.accent
-                    onInkChanged: requestPaint()
-                    onDataPointsChanged: if (visible) requestPaint()
-                    onVisibleChanged: if (visible) requestPaint()
-                    onPaint: {
-                        const ctx=getContext("2d")
-                        ctx.reset(); ctx.strokeStyle=ink; ctx.lineWidth=3; ctx.lineJoin="round"
-                        ctx.beginPath()
-                        const points = dataPoints.length > 1 ? dataPoints : [bar.stats[modelData],bar.stats[modelData]]
-                        for(let i=0;i<points.length;i++){
-                            const x=i*width/(points.length-1), y=height-3-(height-6)*points[i]/100
-                            if(i) ctx.lineTo(x,y); else ctx.moveTo(x,y)
+                id: tab
+                required property int index
+                required property string modelData
+                readonly property bool active: hub.selected===index
+                readonly property real lineWidth: caption.implicitWidth+12
+                x: tabs.tabWidth*index
+                width: tabs.tabWidth; height: 56; radius: 12
+                color: Qt.alpha(theme.primary, pointer.pressed ? .2 : pointer.containsMouse ? .10 : 0)
+                Behavior on color { ColorAnimation { duration: services.state.motion ? 150 : 0 } }
+                Icon {
+                    y: 3; anchors.horizontalCenter: parent.horizontalCenter
+                    text: ["dashboard","queue_music","speed","cloud"][tab.index]
+                    font.pixelSize: 24; color: tab.active ? theme.primary : theme.dim
+                }
+                Label {
+                    id: caption; y: 31; anchors.horizontalCenter: parent.horizontalCenter
+                    text: tab.modelData; font.pixelSize: 14; color: tab.active ? theme.primary : theme.dim
+                }
+                MouseArea {
+                    id: pointer; anchors.fill: parent; cursorShape: Qt.PointingHandCursor; hoverEnabled: true
+                    onPressed: panel.page=hub.pages[tab.index]
+                    onWheel: wheel => hub.step(wheel.angleDelta.y<0 ? 1 : -1)
+                }
+            }
+        }
+        Rectangle {
+            x: (hub.pagePosition+.5)*tabs.tabWidth-width/2; y: 56
+            width: buttons.itemAt(hub.selected)?.lineWidth ?? 64
+            Behavior on width { Motion { kind: Motion.Standard; factor: 0.9 } }
+            height: 3; radius: 1.5; color: theme.primary
+        }
+        Rectangle { y: 59; width: parent.width; height: 1; color: Qt.alpha(theme.dim,0.28) }
+    }
+    Item {
+        id: viewport
+        y: 76; width: parent.width; height: parent.height-y; clip: true
+        readonly property real stride: 980
+        // Constant slide stride keeps tab transitions monotonic while the container resizes smoothly on GPU.
+        Dashboard {
+            x: -hub.pagePosition*viewport.stride+(viewport.width-width)/2
+            y: 10; width: 847; height: 414
+            visible: hub.pagePosition<1
+        }
+        Item {
+            x: (1-hub.pagePosition)*viewport.stride+(viewport.width-width)/2
+            y: 10; width: 930; height: 300
+            visible: Math.abs(1-hub.pagePosition)<1
+            Record { x: 18; y: 12; width: 276; height: width; radial: true; samples: hub.samples }
+            Column {
+                x: 315; width: 300; anchors.verticalCenter: parent.verticalCenter; spacing: 10
+                Label {
+                    width: parent.width; horizontalAlignment: Text.AlignHCenter; color: theme.primary; font.pixelSize: 21
+                    text: hub.track.title || (hub.track.error ? "Нет доступа к плееру" : "Нет воспроизведения")
+                }
+                Label {
+                    width: parent.width; horizontalAlignment: Text.AlignHCenter; color: theme.dim
+                    text: hub.track.album || (hub.track.title ? "Неизвестный альбом" : "Запустите музыку в плеере")
+                }
+                Label {
+                    width: parent.width; horizontalAlignment: Text.AlignHCenter; color: theme.secondary
+                    visible: !!hub.track.artist; text: hub.track.artist || ""
+                }
+                Row {
+                    anchors.horizontalCenter: parent.horizontalCenter; spacing: 8
+                    Repeater {
+                        model: ["previous","play","next"]
+                        Action {
+                            enabled: !!hub.track.title
+                            glyph: ["skip_previous",hub.track.playing ? "pause" : "play_arrow","skip_next"][index]
+                            width: index===1 ? 66 : 52; height: 54
+                            chosen: index===1; base: theme.card
+                            onClicked: services.play(modelData)
                         }
-                        ctx.stroke()
+                    }
+                }
+                Rectangle {
+                    width: parent.width; height: 9; color: theme.hover; radius: 5
+                    Rectangle {
+                        width: hub.track.duration > 0 ? Math.max(0,Math.min(1,hub.track.position/hub.track.duration))*parent.width : 0
+                        height: 9; radius: 5; color: theme.primary
+                        Behavior on width { Motion { kind: Motion.Standard } }
+                    }
+                }
+                Item {
+                    width: parent.width; height: 18
+                    function clock(seconds) {
+                        const t=Math.max(0, seconds||0)
+                        return Math.floor(t/60)+":"+String(t%60).padStart(2,"0")
+                    }
+                    Label { text: parent.clock(hub.track.position); color: theme.dim; font.pixelSize: 13 }
+                    Label { anchors.right: parent.right; text: parent.clock(hub.track.duration); color: theme.dim; font.pixelSize: 13 }
+                }
+            }
+            Companion { x: 652; width: 258; height: 135; anchors.verticalCenter: parent.verticalCenter }
+        }
+        Column {
+            x: (2-hub.pagePosition)*viewport.stride+(viewport.width-width)/2
+            y: 8; width: 822; spacing: 12; visible: Math.abs(2-hub.pagePosition)<1
+            Row {
+                spacing: 12
+                Repeater {
+                    model: ["cpu","ram","disk"]
+                    Rectangle {
+                        required property int index
+                        required property string modelData
+                        readonly property color accent: [theme.primary,theme.tertiary,theme.secondary][index]
+                        width: 266; height: 282; radius: 22; color: theme.card
+                        Icon {
+                            x: 16; y: 14; font.pixelSize: 22; color: parent.accent
+                            text: ["memory","memory_alt","hard_disk"][index]
+                        }
+                        Label {
+                            x: 46; y: 12; width: 204; font.pixelSize: 16; font.weight: Font.DemiBold
+                            text: index === 0 ? "Процессор" : index === 1 ? "Память" : "Диск (" + (bar.stats.diskRoot || "C:") + ")"
+                        }
+                        Label {
+                            x: 16; y: 38; width: 234; font.pixelSize: 12; color: theme.dim
+                            text: index === 0
+                                ? ((bar.stats.cpuName || "CPU") + (bar.stats.cpuCores ? " · " + bar.stats.cpuCores + " пот." : ""))
+                                : index === 1
+                                    ? ((bar.stats.ramUsedGb ?? 0).toFixed(1) + " / " + (bar.stats.ramTotalGb ?? 0).toFixed(1) + " ГБ")
+                                    : ((bar.stats.diskUsedGb ?? 0).toFixed(1) + " / " + (bar.stats.diskTotalGb ?? 0).toFixed(1) + " ГБ")
+                        }
+                        UsageRing {
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: 62; width: 146; height: 146; thickness: 9
+                            percent: bar.stats[modelData]; ink: parent.accent
+                            caption: index === 0 ? "Загрузка" : "Занято"
+                        }
+                        Rectangle {
+                            x: 16; y: 220; width: 234; height: 46; radius: 14; color: theme.hover; clip: true
+                            Canvas {
+                                anchors.fill: parent
+                                property var dataPoints: hub.history[index]
+                                property color ink: [theme.primary,theme.tertiary,theme.secondary][index]
+                                onInkChanged: requestPaint()
+                                onDataPointsChanged: if(visible) requestPaint()
+                                onVisibleChanged: if(visible) requestPaint()
+                                onPaint: {
+                                    const ctx=getContext("2d")
+                                    ctx.reset()
+                                    const points=dataPoints.length>1 ? dataPoints : [bar.stats[modelData],bar.stats[modelData]]
+                                    const padX=10, padY=6, spanX=width-padX*2, spanY=height-padY*2
+                                    ctx.beginPath()
+                                    for(let i=0;i<points.length;i++){
+                                        const x=padX+i*spanX/(points.length-1), y=height-padY-spanY*points[i]/100
+                                        if(i) ctx.lineTo(x,y); else ctx.moveTo(x,y)
+                                    }
+                                    ctx.strokeStyle=ink; ctx.lineWidth=2; ctx.lineJoin="round"; ctx.lineCap="round"
+                                    ctx.stroke()
+                                    ctx.lineTo(padX+spanX,height); ctx.lineTo(padX,height); ctx.closePath()
+                                    ctx.fillStyle=Qt.alpha(ink,0.18); ctx.fill()
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                width: 822; height: 46; radius: 18; color: theme.card
+                Row {
+                    anchors.verticalCenter: parent.verticalCenter; x: 18; spacing: 10
+                    Icon { text: "schedule"; font.pixelSize: 18; color: theme.tertiary; anchors.verticalCenter: parent.verticalCenter }
+                    Label {
+                        font.pixelSize: 13
+                        text: "Аптайм: " + Math.floor((bar.stats.uptime || 0)/60) + " ч " + ((bar.stats.uptime || 0)%60) + " мин"
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                }
+                Row {
+                    anchors.centerIn: parent; spacing: 8
+                    Icon { text: bar.net; font.pixelSize: 18; color: theme.secondary; anchors.verticalCenter: parent.verticalCenter }
+                    Label {
+                        width: Math.min(implicitWidth, 240); font.pixelSize: 13
+                        text: bar.stats.network ? ("Сеть: " + (bar.stats.networkName || bar.stats.network.toUpperCase())) : "Сеть отключена"
+                        anchors.verticalCenter: parent.verticalCenter
+                    }
+                }
+                Row {
+                    anchors.verticalCenter: parent.verticalCenter; anchors.right: parent.right; anchors.rightMargin: 18; spacing: 8
+                    Icon {
+                        text: bar.stats.battery >= 0 ? (bar.stats.charging ? "battery_charging_full" : "battery_full") : "bolt"
+                        font.pixelSize: 18; color: theme.primary; anchors.verticalCenter: parent.verticalCenter
+                    }
+                    Label {
+                        font.pixelSize: 13
+                        text: bar.stats.battery >= 0
+                            ? ("Батарея: " + bar.stats.battery + "%" + (bar.stats.charging ? " (заряд)" : ""))
+                            : "Питание от сети"
+                        anchors.verticalCenter: parent.verticalCenter
                     }
                 }
             }
         }
-    }
-    Rectangle {
-        visible: panel.page === "weather"; x: 169; y: 102; width: 592; height: 328; radius: 26; color: theme.card
-        Rectangle {
-            x: 24; y: 22; width: 486; height: 50; radius: 25; color: theme.hover
-            Icon { x: 14; y: 13; text: "location_on" }
-            TextInput {
-                id: city; x: 48; width: 385; anchors.verticalCenter: parent.verticalCenter
-                text: services.state.city; font.pixelSize: 17; color: theme.text; clip: true
-                maximumLength: 80; selectByMouse: true
-                onAccepted: services.forecast(text)
-                Label { visible: !city.text; text: "Введите город"; color: theme.dim }
+        Item {
+            visible: hub.pagePosition>2
+            x: (3-hub.pagePosition)*viewport.stride+(viewport.width-width)/2
+            y: 8; width: 796; height: 398
+            Item {
+                width: parent.width; height: 46
+                Rectangle {
+                    width: 416; height: 46; radius: 23; color: theme.card
+                    Icon { x: 14; y: 12; text: "location_on"; font.pixelSize: 21 }
+                    TextInput {
+                        id: city; x: 46; width: 320; anchors.verticalCenter: parent.verticalCenter
+                        text: services.state.city; font.pixelSize: 15; color: theme.text; clip: true
+                        maximumLength: 80; selectByMouse: true
+                        onAccepted: services.forecast(text)
+                        Keys.onEscapePressed: panel.dismiss()
+                        Label { visible: !city.text; text: "Введите город для прогноза"; color: theme.dim; font.pixelSize: 14 }
+                    }
+                    Action { x: 372; y: 4; glyph: "close"; hint: "Отключить погоду"; onClicked: { city.clear(); services.forecast("") } }
+                }
+                Action { x: 424; width: 46; height: 46; glyph: "search"; chosen: true; hint: "Найти"; onClicked: services.forecast(city.text) }
+                Row {
+                    anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; spacing: 20
+                    visible: !!hub.forecast.sunrise || !!hub.forecast.sunset
+                    Row {
+                        spacing: 6
+                        Icon { text: "wb_twilight"; color: theme.tertiary; font.pixelSize: 24; anchors.verticalCenter: parent.verticalCenter }
+                        Column {
+                            anchors.verticalCenter: parent.verticalCenter
+                            Label { text: "Восход"; font.pixelSize: 11; color: theme.dim }
+                            Label { text: hub.forecast.sunrise || "--:--"; font.pixelSize: 14; font.weight: Font.DemiBold }
+                        }
+                    }
+                    Row {
+                        spacing: 6
+                        Icon { text: "bedtime"; color: theme.tertiary; font.pixelSize: 24; anchors.verticalCenter: parent.verticalCenter }
+                        Column {
+                            anchors.verticalCenter: parent.verticalCenter
+                            Label { text: "Закат"; font.pixelSize: 11; color: theme.dim }
+                            Label { text: hub.forecast.sunset || "--:--"; font.pixelSize: 14; font.weight: Font.DemiBold }
+                        }
+                    }
+                }
             }
-            Action { x: 442; y: 6; glyph: "close"; hint: "Отключить погоду"; onClicked: { city.clear(); services.forecast("") } }
-        }
-        Action { x: 518; y: 22; width: 50; height: 50; glyph: "search"; chosen: true; onClicked: services.forecast(city.text) }
-        Column {
-            anchors.horizontalCenter: parent.horizontalCenter; y: 104; spacing: 14
-            visible: hub.forecast.temperature_2m !== undefined
-            Label { anchors.horizontalCenter: parent.horizontalCenter; text: hub.forecast.name || ""; font.pixelSize: 20 }
-            Row {
-                anchors.horizontalCenter: parent.horizontalCenter; spacing: 12
-                Icon { text: hub.forecast.weather_code < 2 ? "sunny" : hub.forecast.weather_code < 50 ? "cloud" : "rainy"; font.pixelSize: 54; color: theme.tertiary }
-                Label { text: Math.round(hub.forecast.temperature_2m || 0)+"°"; font.pixelSize: 48 }
+            Item {
+                y: 56; width: parent.width; height: 336
+                visible: hub.forecast.temperature_2m !== undefined
+                Rectangle {
+                    width: parent.width; height: 108; radius: 28; color: theme.card
+                    Row {
+                        anchors.centerIn: parent; spacing: 22
+                        Icon {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: hub.weatherIcon(hub.forecast.weather_code)
+                            font.pixelSize: 64; color: theme.secondary
+                        }
+                        Column {
+                            anchors.verticalCenter: parent.verticalCenter; spacing: 2
+                            Row {
+                                spacing: 14
+                                Label {
+                                    text: Math.round(hub.forecast.temperature_2m || 0) + "°C"
+                                    font.pixelSize: 44; font.weight: Font.DemiBold; color: theme.primary
+                                }
+                                Column {
+                                    anchors.verticalCenter: parent.verticalCenter; spacing: 2
+                                    Label { text: hub.forecast.name || ""; font.pixelSize: 17; font.weight: Font.DemiBold }
+                                    Label { text: hub.weatherDesc(hub.forecast.weather_code); font.pixelSize: 14; color: theme.dim }
+                                }
+                            }
+                        }
+                    }
+                }
+                Row {
+                    y: 118; spacing: 10
+                    Repeater {
+                        model: [
+                            { icon: "water_drop", label: "Влажность", value: (hub.forecast.relative_humidity_2m || 0) + "%", col: theme.secondary },
+                            { icon: "thermostat", label: "Ощущается", value: Math.round(hub.forecast.apparent_temperature || 0) + "°C", col: theme.primary },
+                            { icon: "air", label: "Ветер", value: Math.round(hub.forecast.wind_speed_10m || 0) + " км/ч", col: theme.tertiary }
+                        ]
+                        Rectangle {
+                            required property var modelData
+                            width: 258; height: 60; radius: 18; color: theme.card
+                            Row {
+                                anchors.centerIn: parent; spacing: 12
+                                Icon { text: modelData.icon; color: modelData.col; font.pixelSize: 24; anchors.verticalCenter: parent.verticalCenter }
+                                Column {
+                                    anchors.verticalCenter: parent.verticalCenter; spacing: 1
+                                    Label { text: modelData.label; font.pixelSize: 12; color: theme.dim }
+                                    Label { text: modelData.value; font.pixelSize: 15; font.weight: Font.DemiBold }
+                                }
+                            }
+                        }
+                    }
+                }
+                Label {
+                    y: 188; x: 6; text: "Прогноз на 7 дней · Open-Meteo"
+                    font.pixelSize: 13; font.weight: Font.DemiBold; color: theme.dim
+                    visible: (hub.forecast.forecast || []).length > 0
+                }
+                Row {
+                    y: 214; spacing: 8
+                    Repeater {
+                        model: hub.forecast.forecast || []
+                        Rectangle {
+                            required property int index
+                            required property var modelData
+                            width: 107; height: 120; radius: 18; color: theme.card
+                            Column {
+                                anchors.centerIn: parent; spacing: 5
+                                Label {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    text: hub.dayName(modelData.date, index)
+                                    font.pixelSize: 13; font.weight: Font.DemiBold; color: theme.primary
+                                    font.capitalization: Font.Capitalize
+                                }
+                                Label {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    text: hub.dayShortDate(modelData.date)
+                                    font.pixelSize: 11; color: theme.dim
+                                }
+                                Icon {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    text: hub.weatherIcon(modelData.code)
+                                    font.pixelSize: 28; color: theme.secondary
+                                }
+                                Label {
+                                    anchors.horizontalCenter: parent.horizontalCenter
+                                    text: modelData.min + "° / " + modelData.max + "°"
+                                    font.pixelSize: 13; font.weight: Font.DemiBold; color: theme.tertiary
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            Label { color: theme.dim; text: "Ощущается " + Math.round(hub.forecast.apparent_temperature || 0)+"°    ·    Влажность "+(hub.forecast.relative_humidity_2m || 0)+"%    ·    Ветер "+(hub.forecast.wind_speed_10m || 0)+" км/ч" }
+            Rectangle {
+                y: 56; width: parent.width; height: 336; radius: 28; color: theme.card
+                visible: hub.forecast.temperature_2m === undefined
+                Column {
+                    anchors.centerIn: parent; spacing: 12
+                    Icon { anchors.horizontalCenter: parent.horizontalCenter; text: "partly_cloudy_day"; font.pixelSize: 56; color: theme.secondary }
+                    Label {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        text: hub.forecast.status || "Укажите город для прогноза"
+                        font.pixelSize: 19
+                    }
+                    Label {
+                        anchors.horizontalCenter: parent.horizontalCenter; color: theme.dim; font.pixelSize: 13
+                        text: "Open-Meteo / GeoNames · прогноз на 7 дней · обновление каждые 30 мин"
+                    }
+                }
+            }
         }
-        Label {
-            visible: hub.forecast.temperature_2m === undefined
-            anchors.centerIn: parent; text: hub.forecast.status || "Укажите город для прогноза"
-            font.pixelSize: 19
-        }
-        Label { y: 284; anchors.horizontalCenter: parent.horizontalCenter; color: theme.dim; font.pixelSize: 13
-            text: "Поиск и погода · Open-Meteo / GeoNames · обновление каждые 30 мин" }
     }
 }

@@ -50,7 +50,7 @@ int main(int argc, char **argv) {
         }
         return 0;
     }
-    if (args.contains("--layout-test")) return Tiling::test() ? 0 : 13;
+    if (args.contains("--layout-test")) return (Tiling::test() && Desktop::test()) ? 0 : 13;
     Tray tray(preview);
     Inbox inbox(preview || smoke);
     if (args.contains("--tray-test")) {
@@ -71,7 +71,13 @@ int main(int argc, char **argv) {
     Taskbar taskbar(preview || smoke);
     Desktop desktop(preview);
     Services services(preview);
+    int qmlWarnings = 0;
     QQmlApplicationEngine engine;
+    if (preview || smoke) {
+        QObject::connect(&engine,&QQmlEngine::warnings,&app,[&](const QList<QQmlError> &warnings){
+            qmlWarnings += int(warnings.size());
+        });
+    }
     engine.addImageProvider("windows",new Icons(desktop.shortcuts()));
     engine.rootContext()->setContextProperty("taskbar",&taskbar);
     engine.rootContext()->setContextProperty("services",&services);
@@ -85,6 +91,7 @@ int main(int argc, char **argv) {
     if (!bar) return 4;
     if (!preview && !desktop.attach(bar)) return 5;
     taskbar.start();
+    int resizeFrames = 0;
     if (preview || smoke) {
         auto panel = bar->findChild<QQuickWindow *>("panel");
         if (!panel) return 6;
@@ -104,17 +111,32 @@ int main(int argc, char **argv) {
                     return;
                 }
                 attempts = 0;
+                if (panel->property("visiblePages").toInt()!=1 || panel->property("page").toString()!=sequence[step-1]) {
+                    qWarning() << "Unexpected page overlap" << sequence[step-1] << panel->property("visiblePages");
+                    return app.exit(17);
+                }
                 if (smoke && app.primaryScreen()->availableGeometry().left() <= bar->geometry().right())
                     return app.exit(10);
                 if (preview) {
                     const auto name = sequence[step-1];
-                    if (!panel->grabWindow().save(name + ".png") ||
+                    auto shot = panel->grabWindow();
+                    const auto clip = panel->property("captureRect").toRect();
+                    if (clip.isValid() && !clip.isEmpty()) {
+                        const qreal dpr = panel->effectiveDevicePixelRatio();
+                        QRect scaled(qRound(clip.x()*dpr), qRound(clip.y()*dpr),
+                                     qRound(clip.width()*dpr), qRound(clip.height()*dpr));
+                        scaled = scaled.intersected(shot.rect());
+                        if (!scaled.isEmpty()) shot = shot.copy(scaled);
+                    }
+                    if (!shot.save(name + ".png") ||
                         !bar->grabWindow().save("bar.png")) return app.exit(9);
                 }
             }
             if (step == sequence.size()) {
                 test->stop();
-                return app.quit();
+                resizeFrames = panel->property("resizeSteps").toInt();
+                qInfo() << "Dashboard resize steps" << resizeFrames << "QML warnings" << qmlWarnings;
+                return app.exit(qmlWarnings ? 18 : 0);
             }
             emit desktop.toggle(sequence[step++]);
         });

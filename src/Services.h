@@ -27,6 +27,7 @@ public:
     int currentDesktop() const { return state.value("current").toInt(); }
     Q_INVOKABLE void option(QString key, QVariant value);
     Q_INVOKABLE void chooseWallpaper();
+    Q_INVOKABLE void chooseAvatar();
     Q_INVOKABLE void workspace(int index);
     Q_INVOKABLE void shortcut(QString name);
     Q_INVOKABLE void play(QString command);
@@ -42,15 +43,16 @@ signals:
 private:
     void palette();
     void update();
+    void pollDesktops();
     void switchStep();
     void request(QUrl url, bool geocode, int token);
     QSettings prefs;
     QNetworkAccessManager network;
-    QTimer poll, meter, forecastTimer;
+    QTimer poll, desktopPoll, meter, forecastTimer;
     QFutureWatcher<QVariantMap> track;
     QVariantMap state, media, weather;
     double peak = 0;
-    bool demo;
+    bool demo, mediaInitialized = false;
     int target = -1, attempts = 0, generation = 0;
     QString lastWallpaper;
     qint64 modified = -1;
