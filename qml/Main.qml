@@ -98,11 +98,16 @@ Window {
         closing.stop()
         hoverGrace.stop()
         hoverClose.stop()
+        hoverCooldownTimer.stop()
+        panel.hoverCooldown = false
         panel.hoveredOpen = false
         awaitTray = false
         if (name==="notifications") { unread=false; inbox.refresh() }
         if (name === "session") sessionMenu.pending = ""
         if (panel.visible && panel.topSheet && hub.pages.includes(name)) { panel.page=name; return }
+        panel.switching = true
+        switchGuard.restart()
+        if (panel.visible) panel.hide()
         body.progress=0
         panel.page = name
         panel.show()
@@ -113,12 +118,15 @@ Window {
         if (name === "apps") launcher.reset()
     }
     function openByHover(name) {
-        if (panel.visible && !closing.running) return
+        if (locked || panel.hoverCooldown || (panel.visible && !closing.running)) return
         closing.stop()
         hoverClose.stop()
         awaitTray = false
         panel.hoveredOpen = true
         if (name === "session") sessionMenu.pending = ""
+        panel.switching = true
+        switchGuard.restart()
+        if (panel.visible) panel.hide()
         body.progress = 0
         panel.page = name
         panel.show()
@@ -297,15 +305,25 @@ Window {
         readonly property bool opened: ready && (!topSheet || (!hub.moving && !wide.running && !tall.running))
         property string page: ""
         property bool hoveredOpen: false
+        property bool hoverCooldown: false
+        property bool switching: false
         property int resizeSteps: 0
         readonly property bool pointerOver: bodyHover.hovered
         readonly property bool keepHoverOpen: hub.textInputActive || !!sessionMenu.pending
         Timer {
-            id: hoverGrace; interval: 800
+            id: switchGuard; interval: 140
+            onTriggered: panel.switching = false
+        }
+        Timer {
+            id: hoverCooldownTimer; interval: 450
+            onTriggered: panel.hoverCooldown = false
+        }
+        Timer {
+            id: hoverGrace; interval: 750
             onTriggered: if (panel.hoveredOpen && !bodyHover.hovered && !panel.keepHoverOpen) hoverClose.restart()
         }
         Timer {
-            id: hoverClose; interval: 320
+            id: hoverClose; interval: 280
             onTriggered: if (panel.hoveredOpen && !bodyHover.hovered && !panel.keepHoverOpen) panel.dismiss()
         }
         readonly property bool topSheet: ["dash","music","weather","resources"].includes(page)
@@ -322,7 +340,7 @@ Window {
             page === "dock" ? Math.min(Screen.width-100, 202+Math.min(10,systemBridge.windows.length)*54) :
             page === "windows" || page === "controls" || page === "style" ? 420 : 360
         // Keep the OS window geometry constant while topSheet tabs animate on GPU to avoid DWM swapchain jitter.
-        width: topSheet ? topMaxWidth : Math.min(Screen.width - bar.width, contentWidth + 40)
+        width: topSheet ? topMaxWidth : Math.min(Screen.width - bar.width, contentWidth + (centered ? 40 : 20))
         height: topSheet ? topMaxHeight : Math.min(bar.height, page==="session" ? sessionMenu.pending ? 208 : 620 : page === "utilities" ? utilitiesView.panelHeight : rightSide ? bar.height : page==="tray" ? 540 : page === "dock" ? 84 : page === "style" ? 682 : page === "controls" ? 510 : page === "apps" ? launcher.panelHeight : page === "windows" ? 530 : audioView.panelHeight)
         Behavior on height { enabled: (panel.page==="apps" || panel.page==="audio") && panel.ready && panel.visible; Motion {} }
         x: rightSide ? Screen.width-width : centered ? Math.round((Screen.width - width + bar.width) / 2) : bar.x + bar.width
@@ -337,22 +355,23 @@ Window {
             hoverGrace.stop()
             hoverClose.stop()
             hoveredOpen = false
+            hoverCooldown = true
+            hoverCooldownTimer.restart()
             sheet.stop()
             closing.restart()
         }
-        onActiveChanged: if (!active && !hoveredOpen && !systemBridge.preview) dismiss()
+        onActiveChanged: if (!active && !panel.switching && !systemBridge.preview) dismiss()
         Shortcut { sequences: ["Escape"]; onActivated: panel.dismiss() }
-        Motion { id: sheet; target: body; property: "progress"; from: 0; to: 1 }
+        Motion { id: sheet; target: body; property: "progress"; kind: Motion.Standard; factor: 0.78; from: 0; to: 1 }
         Motion {
             id: closing; target: body; property: "progress"; kind: Motion.Exit; to: 0
             onFinished: panel.hide()
         }
-        // Dismiss only when clicking transparent margins outside the GPU-animated Dashboard sheet.
+        // Dismiss when clicking transparent margins outside the animated sheet.
         MouseArea {
             anchors.fill: parent
-            visible: panel.topSheet
             onPressed: mouse => {
-                if (mouse.x < body.x || mouse.x > body.x + body.width || mouse.y > body.y + body.height)
+                if (mouse.x < body.x || mouse.x > body.x + body.width || mouse.y < body.y || mouse.y > body.y + body.height)
                     panel.dismiss()
                 else
                     mouse.accepted = false
@@ -378,8 +397,8 @@ Window {
             transform: Scale {
                 origin.x: panel.centered ? body.width/2 : panel.rightSide ? body.width : 0
                 origin.y: panel.centered ? panel.topSheet ? 0 : body.height : body.height/2
-                xScale: panel.centered ? 1-0.06*body.offset : 1+Math.max(0,body.progress-1)
-                yScale: panel.centered ? 1+Math.max(0,body.progress-1) : 1-0.06*body.offset
+                xScale: panel.centered ? 1-0.05*body.offset : 1
+                yScale: panel.centered ? 1 : 1-0.05*body.offset
             }
             width: panel.topSheet ? Math.min(panel.width - 40, panel.hubWidth) : panel.width - (panel.centered ? 40 : 20)
             height: panel.topSheet ? Math.min(panel.height, panel.hubHeight) : panel.height - (panel.centered ? 0 : 40)

@@ -95,7 +95,7 @@ Item {
             width: parent.width; spacing: 8
             Action {
                 width: (parent.width - 8) / 2; height: 48; base: theme.card
-                glyph: "crop"; caption: "Снимок области"; ink: theme.secondary
+                glyph: "crop"; caption: "Скриншот"; ink: theme.secondary
                 onClicked: { panel.hide(); captureBridge.begin() }
             }
             Action {

@@ -141,7 +141,7 @@ Item {
         x: Math.round((Screen.width + edges.widthLeft - width) / 2)
         y: bar.y
         color: services.state.frame ? theme.bg : "#01000000"
-        visible: edges.available && !panel.visible
+        visible: edges.available && !panel.visible && !panel.hoverCooldown
         MouseArea {
             anchors.fill: parent; hoverEnabled: true
             onEntered: topDwell.restart()
@@ -155,11 +155,11 @@ Item {
         id: rightSensor
         flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
         width: 4
-        height: Math.min(480, Math.round(bar.height * 0.56))
+        height: Math.min(440, Math.round(bar.height * 0.50))
         x: Screen.width - width
         y: bar.y + Math.round((bar.height - height) / 2)
         color: services.state.frame ? theme.bg : "#01000000"
-        visible: edges.available && !panel.visible
+        visible: edges.available && !panel.visible && !panel.hoverCooldown
         MouseArea {
             anchors.fill: parent; hoverEnabled: true
             onEntered: rightDwell.restart()
@@ -172,10 +172,11 @@ Item {
     Window {
         id: sensor
         flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
-        width: 300; height: 4
+        width: Math.min(280, Math.max(180, 190 + Math.min(10, systemBridge.windows.length) * 54))
+        height: 4
         x: Math.round((Screen.width+edges.widthLeft-width)/2); y: bar.y+bar.height-height
         color: services.state.frame ? theme.bg : "#01000000"
-        visible: edges.available && services.state.dock && !panel.visible
+        visible: edges.available && services.state.dock && !panel.visible && !panel.hoverCooldown
         MouseArea {
             anchors.fill: parent; hoverEnabled: true
             onEntered: dwell.restart()
@@ -184,15 +185,16 @@ Item {
         }
     }
 
-    // Bottom-right hover sensor -> opens Utilities drawer
+    // Bottom-right edge hover sensor -> opens Utilities drawer (aligned inside utilities body)
     Window {
         id: utilitiesSensor
         flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
-        width: 96; height: 6
+        width: 4
+        height: Math.min(140, Math.round(bar.height * 0.16))
         x: Screen.width - width
-        y: bar.y + bar.height - height
+        y: bar.y + bar.height - height - 24
         color: services.state.frame ? theme.bg : "#01000000"
-        visible: edges.available && !panel.visible
+        visible: edges.available && !panel.visible && !panel.hoverCooldown
         MouseArea {
             anchors.fill: parent; hoverEnabled: true
             onEntered: utilDwell.restart()
