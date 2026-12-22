@@ -7,7 +7,7 @@ Window {
     readonly property var ru: Qt.locale("ru_RU")
     readonly property bool opened: visible && content.opacity === 1
     property string errorText: ""
-    visible: bar.locked
+    visible: systemBridge.preview && bar.locked
     screen: bar.screen
     x: screen.virtualX; y: screen.virtualY
     // Rebuild covers on hotplug, including screens to the left of the primary.

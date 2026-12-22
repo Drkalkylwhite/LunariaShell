@@ -86,27 +86,26 @@ Window {
     readonly property string net: stats.network || "wifi_off"
     Timer { interval: 1000; repeat: true; running: true; onTriggered: bar.now = new Date() }
 
-    function lockShell() {
-        panel.hide()
-        locked = true
-    }
     function showPage(name) {
         if (locked) return
         if (name === "capture") { panel.hide(); captureBridge.begin(); return }
-        if (name === "lock") { lockShell(); return }
-        if (panel.visible && panel.page === name && !closing.running) { panel.dismiss(); return }
+        if (panel.visible && panel.page === name && !closing.running && !panel.hoveredOpen) {
+            panel.dismiss()
+            return
+        }
+        const promote = panel.visible && panel.hoveredOpen && panel.page === name && !closing.running
         closing.stop()
-        hoverGrace.stop()
         hoverClose.stop()
-        hoverCooldownTimer.stop()
-        panel.hoverCooldown = false
         panel.hoveredOpen = false
         awaitTray = false
+        if (promote) {
+            systemBridge.focusPanel(panel)
+            panel.requestActivate()
+            return
+        }
         if (name==="notifications") { unread=false; inbox.refresh() }
         if (name === "session") sessionMenu.pending = ""
         if (panel.visible && panel.topSheet && hub.pages.includes(name)) { panel.page=name; return }
-        panel.switching = true
-        switchGuard.restart()
         if (panel.visible) panel.hide()
         body.progress=0
         panel.page = name
@@ -118,28 +117,25 @@ Window {
         if (name === "apps") launcher.reset()
     }
     function openByHover(name) {
-        if (locked || panel.hoverCooldown || (panel.visible && !closing.running)) return
-        closing.stop()
+        if (locked || panel.visible || closing.running) return
         hoverClose.stop()
         awaitTray = false
         panel.hoveredOpen = true
         if (name === "session") sessionMenu.pending = ""
-        panel.switching = true
-        switchGuard.restart()
-        if (panel.visible) panel.hide()
         body.progress = 0
         panel.page = name
         panel.show()
         panel.raise()
         sheet.restart()
-        hoverGrace.restart()
     }
     Connections {
         target: systemBridge
         function onNotice(text) { bar.addEvent(text) }
         function onToggle(page) { bar.showPage(page) }
-        function onDismiss() { panel.hide() }
-        function onFullscreen(active) { bar.fullscreen = active }
+        function onFullscreen(active) {
+            bar.fullscreen = active
+            if (active && panel.hoveredOpen) panel.dismiss()
+        }
         function onStatsChanged() {
             const v = systemBridge.stats.volume
             if (bar.lastVolume >= 0 && v !== bar.lastVolume && services.state.osd && !panel.visible)
@@ -313,26 +309,30 @@ Window {
         readonly property bool opened: ready && (!topSheet || (!hub.moving && !wide.running && !tall.running))
         property string page: ""
         property bool hoveredOpen: false
-        property bool hoverCooldown: false
-        property bool switching: false
         property int resizeSteps: 0
-        readonly property bool pointerOver: bodyHover.hovered
-        readonly property bool keepHoverOpen: hub.textInputActive || !!sessionMenu.pending
-        Timer {
-            id: switchGuard; interval: 140
-            onTriggered: panel.switching = false
+        readonly property bool keepHoverOpen: (topSheet && hub.textInputActive) || (page === "session" && !!sessionMenu.pending)
+        function trackPointer(pos, pressed, newPress, zone) {
+            if (!visible || closing.running) return
+            const px = pos.x - x, py = pos.y - y
+            const inside = px >= 0 && px < width && py >= 0 && py < height
+            if (newPress && !inside) {
+                dismiss()
+                return
+            }
+            if (!hoveredOpen) return
+            // The trigger strip remains valid while the sheet slides under the cursor.
+            if (inside || zone === page || pressed || !opened || keepHoverOpen)
+                hoverClose.stop()
+            else if (!hoverClose.running)
+                hoverClose.start()
+        }
+        onVisibleChanged: if (!visible) {
+            hoverClose.stop()
+            hoveredOpen = false
         }
         Timer {
-            id: hoverCooldownTimer; interval: 450
-            onTriggered: panel.hoverCooldown = false
-        }
-        Timer {
-            id: hoverGrace; interval: 750
-            onTriggered: if (panel.hoveredOpen && !bodyHover.hovered && !panel.keepHoverOpen) hoverClose.restart()
-        }
-        Timer {
-            id: hoverClose; interval: 280
-            onTriggered: if (panel.hoveredOpen && !bodyHover.hovered && !panel.keepHoverOpen) panel.dismiss()
+            id: hoverClose; interval: 300
+            onTriggered: if (panel.visible && panel.hoveredOpen && !panel.keepHoverOpen) panel.dismiss()
         }
         readonly property bool topSheet: ["dash","music","weather","resources"].includes(page)
         readonly property bool rightSide: page==="notifications" || page==="session" || page==="utilities"
@@ -349,7 +349,7 @@ Window {
             page === "windows" || page === "controls" || page === "style" ? 420 : 360
         // Keep the OS window geometry constant while topSheet tabs animate on GPU to avoid DWM swapchain jitter.
         width: topSheet ? topMaxWidth : Math.min(Screen.width - bar.width, contentWidth + (centered ? 40 : 20))
-        height: topSheet ? topMaxHeight : Math.min(bar.height, page==="session" ? sessionMenu.pending ? 208 : 620 : page === "utilities" ? utilitiesView.panelHeight : rightSide ? bar.height : page==="tray" ? 540 : page === "dock" ? 84 : page === "style" ? 682 : page === "controls" ? 510 : page === "apps" ? launcher.panelHeight : page === "windows" ? 530 : audioView.panelHeight)
+        height: topSheet ? topMaxHeight : Math.min(bar.height, page==="session" ? sessionMenu.pending ? 208 : 620 : page === "utilities" ? utilitiesView.panelHeight : rightSide ? bar.height : page==="tray" ? 540 : page === "dock" ? 84 : page === "style" ? 629 : page === "controls" ? 510 : page === "apps" ? launcher.panelHeight : page === "windows" ? 530 : audioView.panelHeight)
         Behavior on height { enabled: (panel.page==="apps" || panel.page==="audio") && panel.ready && panel.visible; Motion {} }
         x: rightSide ? Screen.width-width : centered ? Math.round((Screen.width - width + bar.width) / 2) : bar.x + bar.width
         y: bar.y + (page==="notifications" || topSheet ? 0 : page === "windows" || page==="session" ? Math.round((bar.height-height)/2) : bar.height-height)
@@ -360,15 +360,10 @@ Window {
         flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
         function dismiss() {
             if (!visible || closing.running) return
-            hoverGrace.stop()
             hoverClose.stop()
-            hoveredOpen = false
-            hoverCooldown = true
-            hoverCooldownTimer.restart()
             sheet.stop()
             closing.restart()
         }
-        onActiveChanged: if (!active && !panel.switching && !systemBridge.preview) dismiss()
         Shortcut { sequences: ["Escape"]; onActivated: panel.dismiss() }
         Motion { id: sheet; target: body; property: "progress"; kind: Motion.Standard; factor: 0.78; from: 0; to: 1 }
         Motion {
@@ -391,17 +386,6 @@ Window {
             color: theme.bg
             opacity: Math.min(1,progress*1.35)
             readonly property real offset: Math.max(0,1-progress)
-            HoverHandler {
-                id: bodyHover
-                onHoveredChanged: {
-                    if (hovered) {
-                        hoverGrace.stop()
-                        hoverClose.stop()
-                    } else if (panel.hoveredOpen && !panel.keepHoverOpen && !systemBridge.preview) {
-                        hoverClose.restart()
-                    }
-                }
-            }
             transform: Scale {
                 origin.x: panel.centered ? body.width/2 : panel.rightSide ? body.width : 0
                 origin.y: panel.centered ? panel.topSheet ? 0 : body.height : body.height/2

@@ -132,78 +132,53 @@ Item {
         color: theme.bg; visible: edges.available && services.state.frame
     }
 
-    // Top-center hover sensor -> opens Dashboard
-    Window {
-        id: topSensor
-        objectName: "edge-dash"
-        flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
-        width: Math.min(520, Math.round((Screen.width - edges.widthLeft) * 0.42))
-        height: 4
-        x: Math.round((Screen.width + edges.widthLeft - width) / 2)
-        y: bar.y
-        color: services.state.frame ? theme.bg : "#01000000"
-        visible: edges.available && !panel.visible && !panel.hoverCooldown
-        MouseArea {
-            anchors.fill: parent; hoverEnabled: true
-            onEntered: topDwell.restart()
-            onExited: topDwell.stop()
-            Timer { id: topDwell; interval: 110; onTriggered: if (topSensor.visible) bar.openByHover("dash") }
+    // Do not rely on mouse delivery to almost-transparent top-level windows.
+    // The positions sent by Desktop and the panel geometry are both in Qt DIPs.
+    property string candidate: ""
+    property string consumed: ""
+    property bool held: false
+    function edgeAt(pos) {
+        const w = bar.screen.width
+        const h = bar.height
+        const y = pos.y - bar.y
+        if (pos.x < widthLeft || pos.x >= w || y < 0 || pos.y >= bar.screen.height) return ""
+        const dx = Math.abs(pos.x - (w + widthLeft) / 2)
+        if (y < 6 && dx <= Math.min(260, (w - widthLeft) * 0.21)) return "dash"
+        if (pos.x >= w - 6 && y < h) {
+            if (Math.abs(y - h/2) <= Math.min(220, h * 0.25)) return "session"
+            if (y >= h - Math.min(160, h * 0.20)) return "utilities"
+        }
+        if (services.state.dock && dx <= 140 &&
+            ((y >= h - 6 && y < h) || pos.y >= bar.screen.height - 6)) return "dock"
+        return ""
+    }
+    Connections {
+        target: systemBridge
+        function onPointerSample(position, pressed) {
+            const zone = edges.available ? edges.edgeAt(position) : ""
+            const newPress = pressed && !edges.held
+            edges.held = pressed
+            if (zone !== edges.consumed) edges.consumed = ""
+            if (panel.visible) {
+                if (!panel.hoveredOpen || zone === panel.page)
+                    edges.consumed = zone
+                panel.trackPointer(position, pressed, newPress, zone)
+            }
+            const next = !pressed && !panel.visible && zone !== edges.consumed ? zone : ""
+            if (next === edges.candidate) return
+            edges.candidate = next
+            if (next) dwell.restart()
+            else dwell.stop()
         }
     }
-
-    // Right-center hover sensor -> opens Session power menu
-    Window {
-        id: rightSensor
-        objectName: "edge-session"
-        flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
-        width: 4
-        height: Math.min(440, Math.round(bar.height * 0.50))
-        x: Screen.width - width
-        y: bar.y + Math.round((bar.height - height) / 2)
-        color: services.state.frame ? theme.bg : "#01000000"
-        visible: edges.available && !panel.visible && !panel.hoverCooldown
-        MouseArea {
-            anchors.fill: parent; hoverEnabled: true
-            onEntered: rightDwell.restart()
-            onExited: rightDwell.stop()
-            Timer { id: rightDwell; interval: 120; onTriggered: if (rightSensor.visible) bar.openByHover("session") }
-        }
-    }
-
-    // Bottom-center hover sensor -> opens Dock
-    Window {
-        id: sensor
-        objectName: "edge-dock"
-        flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
-        width: Math.min(280, Math.max(180, 190 + Math.min(10, systemBridge.windows.length) * 54))
-        height: 4
-        x: Math.round((Screen.width+edges.widthLeft-width)/2); y: bar.y+bar.height-height
-        color: services.state.frame ? theme.bg : "#01000000"
-        visible: edges.available && services.state.dock && !panel.visible && !panel.hoverCooldown
-        MouseArea {
-            anchors.fill: parent; hoverEnabled: true
-            onEntered: dwell.restart()
-            onExited: dwell.stop()
-            Timer { id: dwell; interval: 140; onTriggered: if (sensor.visible) bar.openByHover("dock") }
-        }
-    }
-
-    // Bottom-right edge hover sensor -> opens Utilities drawer (aligned inside utilities body)
-    Window {
-        id: utilitiesSensor
-        objectName: "edge-utilities"
-        flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
-        width: 4
-        height: Math.min(140, Math.round(bar.height * 0.16))
-        x: Screen.width - width
-        y: bar.y + bar.height - height - 24
-        color: services.state.frame ? theme.bg : "#01000000"
-        visible: edges.available && !panel.visible && !panel.hoverCooldown
-        MouseArea {
-            anchors.fill: parent; hoverEnabled: true
-            onEntered: utilDwell.restart()
-            onExited: utilDwell.stop()
-            Timer { id: utilDwell; interval: 140; onTriggered: if (utilitiesSensor.visible) bar.openByHover("utilities") }
+    Timer {
+        id: dwell
+        interval: 130
+        onTriggered: {
+            if (!edges.available || panel.visible || !edges.candidate || edges.held) return
+            edges.consumed = edges.candidate
+            edges.candidate = ""
+            bar.openByHover(edges.consumed)
         }
     }
 

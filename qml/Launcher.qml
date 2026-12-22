@@ -28,7 +28,6 @@ Item {
         { kind: "cmd", id: "style", glyph: "tune", name: "Оформление", folder: "Тема, обои и параметры оболочки" },
         { kind: "cmd", id: "light", glyph: services.state.light ? "dark_mode" : "light_mode", name: services.state.light ? "Тёмная тема" : "Светлая тема", folder: "Переключить светлую / тёмную тему" },
         { kind: "cmd", id: "taskbar", glyph: "desktop_windows", name: taskbar.hidden ? "Показать панель Windows" : "Скрыть панель Windows", folder: "Переключить скрытие штатной панели" },
-        { kind: "cmd", id: "lock", glyph: "lock", name: "Заставка LunariaShell", folder: "Прикрыть экраны без блокировки Windows (Ctrl+Alt+L)" },
         { kind: "cmd", id: "winlock", glyph: "shield_lock", name: "Системная блокировка Windows", folder: "Стандартный экран блокировки (Win+L)" },
         { kind: "cmd", id: "session", glyph: "power_settings_new", name: "Меню питания", folder: "Выход, выключение, перезапуск" }
     ]
@@ -93,7 +92,6 @@ Item {
             else if (item.id === "clock") { services.option("desktopClock", !services.state.desktopClock); panel.dismiss() }
             else if (item.id === "snip") { panel.hide(); captureBridge.begin() }
             else if (item.id === "taskbar") { taskbar.hidden = !taskbar.hidden; panel.dismiss() }
-            else if (item.id === "lock") { bar.lockShell() }
             else if (item.id === "winlock") { panel.hide(); systemBridge.lock() }
             else if (item.id === "tray") bar.openTray()
             else bar.showPage(item.id)

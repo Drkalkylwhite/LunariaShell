@@ -60,29 +60,6 @@ Item {
                 }
             }
         }
-        Rectangle {
-            width: 384; height: 46; radius: 21; color: theme.card
-            Icon { x: 14; anchors.verticalCenter: parent.verticalCenter; text: "lock"; font.pixelSize: 19; color: theme.tertiary }
-            TextInput {
-                id: pinInput; x: 44; width: 200; anchors.verticalCenter: parent.verticalCenter
-                echoMode: TextInput.Password; color: theme.text; font.pixelSize: 14; clip: true
-                Label {
-                    visible: !pinInput.text && !pinInput.preeditText; anchors.verticalCenter: parent.verticalCenter
-                    color: theme.dim; font.pixelSize: 13
-                    text: systemBridge.hasPin ? "PIN задан · новый PIN" : "PIN заставки LunariaShell"
-                }
-                onAccepted: if (text.trim()) { systemBridge.setPin(text); clear() }
-            }
-            Action {
-                x: 254; anchors.verticalCenter: parent.verticalCenter; height: 32; width: 118; base: theme.hover
-                caption: pinInput.text ? "Сохранить" : (systemBridge.hasPin ? "Сбросить" : "Задать")
-                onClicked: {
-                    if (pinInput.text.trim()) { systemBridge.setPin(pinInput.text); pinInput.clear() }
-                    else if (!pinInput.text && systemBridge.hasPin) systemBridge.setPin("")
-                    else pinInput.forceActiveFocus()
-                }
-            }
-        }
         Action { glyph: "wallpaper"; caption: "Выбрать обои Windows"; width: 384; height: 46; base: theme.card; onClicked: { panel.hide(); services.chooseWallpaper() } }
     }
     Column {

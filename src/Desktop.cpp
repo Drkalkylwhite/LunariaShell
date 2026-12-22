@@ -2,6 +2,7 @@
 #include "Capture.h"
 #include "Spectrum.h"
 #include <QClipboard>
+#include <QCursor>
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QEventLoop>
@@ -259,11 +260,20 @@ bool Desktop::attach(QQuickWindow *bar) {
              Hotkey{5, 'B', "Ctrl+Alt+B"},
              Hotkey{6, 'U', "Ctrl+Alt+U"},
              Hotkey{7, 'S', "Ctrl+Alt+S"},
-             Hotkey{8, 'L', "Ctrl+Alt+L"},
              Hotkey{9, 'M', "Ctrl+Alt+M"},
          }) {
         if (!RegisterHotKey(data.hWnd, hk.id, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, hk.vk))
             qWarning("%s unavailable", hk.label);
+    }
+    // Transparent edge windows can lose hit testing when Explorer changes Z order.
+    // Use Qt desktop coordinates so the hit zones match the QML geometry at any DPI.
+    if (!QCoreApplication::arguments().contains("--smoke")) {
+        connect(&pointerTimer, &QTimer::timeout, this, [this] {
+            const bool down = (GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) |
+                               GetAsyncKeyState(VK_MBUTTON)) & 0x8000;
+            emit pointerSample(QCursor::pos(), down);
+        });
+        pointerTimer.start(32);
     }
     tray.hWnd = data.hWnd;
     tray.uID = 1;
@@ -278,8 +288,9 @@ bool Desktop::attach(QQuickWindow *bar) {
 
 void Desktop::release() {
     if (!data.hWnd) return;
+    pointerTimer.stop();
     qApp->removeNativeEventFilter(this);
-    for (int id = 1; id <= 9; ++id) UnregisterHotKey(data.hWnd, id);
+    for (int id : {1,2,3,4,5,6,7,9}) UnregisterHotKey(data.hWnd, id);
     Shell_NotifyIconW(NIM_DELETE,&tray);
     if (tray.hIcon) DestroyIcon(tray.hIcon);
     if (registered) SHAppBarMessage(ABM_REMOVE, &data);
@@ -314,7 +325,7 @@ bool Desktop::nativeEventFilter(const QByteArray &eventType, void *message, qint
         if (m->wParam == 9) { toggleMic(); return true; }
         static const QMap<WPARAM, QString> pages{
             {1, "apps"}, {2, "notifications"}, {3, "dash"}, {4, "session"},
-            {5, "dock"}, {6, "utilities"}, {7, "capture"}, {8, "lock"}
+            {5, "dock"}, {6, "utilities"}, {7, "capture"}
         };
         if (pages.contains(m->wParam)) {
             emit toggle(pages.value(m->wParam));
@@ -324,17 +335,36 @@ bool Desktop::nativeEventFilter(const QByteArray &eventType, void *message, qint
                (m->message == callback && m->wParam == ABN_POSCHANGED && !placing)) {
         QTimer::singleShot(100, this, &Desktop::place);
     } else if (m->message == callback && m->wParam == ABN_FULLSCREENAPP) {
-        full = m->lParam != 0;
-        tiling.update(handles,full);
-        emit fullscreen(full);
-        if (m->lParam) emit dismiss();
-        SetWindowPos(data.hWnd, m->lParam ? HWND_BOTTOM : HWND_TOPMOST,
-                     0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        // Explorer can report a transient fullscreen window during appbar changes.
+        QTimer::singleShot(80, this, &Desktop::updateFullscreen);
     }
     return false;
 }
 
+void Desktop::updateFullscreen() {
+    if (!registered) return;
+    const auto window = GetForegroundWindow();
+    DWORD pid = 0;
+    GetWindowThreadProcessId(window, &pid);
+    RECT client{};
+    POINT origin{};
+    wchar_t cls[128]{};
+    GetClassNameW(window, cls, 128);
+    const bool active = window && pid != GetCurrentProcessId() && window != GetShellWindow() &&
+        wcscmp(cls, L"WorkerW") && wcscmp(cls, L"Progman") && wcscmp(cls, L"Shell_TrayWnd") &&
+        IsWindowVisible(window) && !IsIconic(window) && !IsZoomed(window) &&
+        GetClientRect(window, &client) && ClientToScreen(window, &origin) &&
+        origin.x == 0 && origin.y == 0 && client.right == GetSystemMetrics(SM_CXSCREEN) &&
+        client.bottom == GetSystemMetrics(SM_CYSCREEN);
+    if (active == full) return;
+    full = active;
+    emit fullscreen(full);
+    SetWindowPos(data.hWnd, full ? HWND_BOTTOM : HWND_TOPMOST,
+                 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+}
+
 void Desktop::refresh() {
+    updateFullscreen();
     QList<HWND> found;
     EnumWindows(collect, reinterpret_cast<LPARAM>(&found));
     // Keep slot order stable when the foreground window changes.

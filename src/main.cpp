@@ -14,7 +14,6 @@
 #include <QStandardPaths>
 #include <QSharedMemory>
 #include <QIcon>
-#include <QMouseEvent>
 #include <objbase.h>
 
 int main(int argc, char **argv) {
@@ -149,41 +148,68 @@ int main(int argc, char **argv) {
                 test->stop();
                 panel->hide();
                 if (smoke) {
-                    auto edges = QStringList{"dash", "session", "utilities", "dock"};
+                    const auto screen = bar->screen()->geometry();
+                    const auto center = (screen.width() + bar->width()) / 2;
+                    struct Edge { QString name; QPoint point; int hotkey; };
+                    QList<Edge> edges{
+                        {"dash", {center, bar->y()}, 3},
+                        {"session", {screen.right(), bar->geometry().center().y()}, 4},
+                        {"utilities", {screen.right(), bar->geometry().bottom()-64}, 6}
+                    };
+                    if (services.property("state").toMap()["dock"].toBool())
+                        edges.append(Edge{"dock", {center, bar->geometry().bottom()}, 5});
                     auto check = new QTimer(&app);
                     check->setInterval(100);
-                    QObject::connect(check, &QTimer::timeout, &app, [&, panel, edges, index=0, ticks=0]() mutable {
+                    QObject::connect(check, &QTimer::timeout, &app, [&, panel, edges, index=0, ticks=0, phase=0]() mutable {
+                        const QPoint outside(bar->width()+8, bar->y()+32);
                         if (index == edges.size()) {
-                            qInfo() << "Hover checks complete. QML warnings" << qmlWarnings;
+                            qInfo() << "Hover and keyboard checks complete. QML warnings" << qmlWarnings;
                             return app.exit(qmlWarnings ? 18 : 0);
                         }
-                        auto name = edges[index];
-                        auto sensor = bar->findChild<QQuickWindow *>("edge-" + name);
-                        if (!sensor) return app.exit(20);
-                        if (!ticks) {
-                            if (!sensor->isVisible()) {
-                                qInfo() << "Disabled sensor" << name;
-                                if (name != "dock") return app.exit(20);
-                                ++index;
-                                return;
-                            }
-                            QPointF pt(sensor->width()/2., sensor->height()/2.);
-                            QMouseEvent move(QEvent::MouseMove, pt, sensor->mapToGlobal(pt),
-                                             Qt::NoButton, Qt::NoButton, Qt::NoModifier);
-                            QCoreApplication::sendEvent(sensor, &move);
-                        }
-                        ++ticks;
-                        if (panel->isVisible() && panel->property("opened").toBool()) {
-                            qInfo() << "Hover" << name << panel->geometry();
-                            if (panel->property("page").toString() != name ||
-                                panel->property("visiblePages").toInt() != 1 || sensor->isVisible()) return app.exit(21);
-                            panel->hide();
-                            ticks = 0;
-                            ++index;
-                        } else if (ticks > 24) {
-                            qWarning() << "Hover timeout" << name;
+                        const auto &edge = edges[index];
+                        if (++ticks > 45) {
+                            qWarning() << "Panel timeout" << edge.name << phase;
                             return app.exit(22);
                         }
+                        const bool opened = panel->isVisible() && panel->property("opened").toBool();
+                        if (opened && (panel->property("page").toString() != edge.name ||
+                                       panel->property("visiblePages").toInt() != 1)) return app.exit(21);
+                        switch (phase) {
+                        case 0:
+                            emit desktop.pointerSample(edge.point, false);
+                            if (!opened) return;
+                            if (!panel->property("hoveredOpen").toBool()) return app.exit(20);
+                            qInfo() << "Hover" << edge.name << panel->geometry();
+                            break;
+                        case 1:
+                            emit desktop.pointerSample(edge.point, false);
+                            if (!opened) return app.exit(23);
+                            if (ticks < 12) return;
+                            break;
+                        case 2:
+                            emit desktop.pointerSample(outside, false);
+                            if (panel->isVisible()) return;
+                            PostMessageW(reinterpret_cast<HWND>(bar->winId()), WM_HOTKEY, edge.hotkey, 0);
+                            break;
+                        case 3:
+                            if (!opened) return;
+                            if (panel->property("hoveredOpen").toBool()) return app.exit(24);
+                            break;
+                        case 4:
+                            emit desktop.pointerSample(outside, false);
+                            if (!opened) return app.exit(25);
+                            if (ticks < 12) return;
+                            emit desktop.pointerSample(outside, true);
+                            break;
+                        case 5:
+                            emit desktop.pointerSample(outside, false);
+                            if (panel->isVisible()) return;
+                            ++index;
+                            phase = -1;
+                            break;
+                        }
+                        ++phase;
+                        ticks = 0;
                     });
                     check->start();
                     return;

@@ -69,10 +69,11 @@ signals:
     void brightnessChanged();
     void notice(QString text);
     void toggle(QString page);
-    void dismiss();
+    void pointerSample(QPoint position, bool pressed);
     void fullscreen(bool active);
 private:
     void place();
+    void updateFullscreen();
     void refresh();
     void sample();
     void release();
@@ -85,7 +86,7 @@ private:
     int pendingBrightness = -1;
     int confirmedBrightness = -1;
     int requestedBrightness = -1;
-    QTimer timer;
+    QTimer timer, pointerTimer;
     QList<HWND> handles;
     bool full = false;
     struct App { QString name, path; };
