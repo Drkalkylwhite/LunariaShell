@@ -182,9 +182,11 @@ int main(int argc, char **argv) {
                             qInfo() << "Hover" << edge.name << panel->geometry();
                             break;
                         case 1:
-                            emit desktop.pointerSample(edge.point, false);
+                            // Reproduce leaving the trigger, crossing the panel and moving away.
+                            emit desktop.pointerSample(ticks < 5 ? panel->geometry().center() : outside, false);
                             if (!opened) return app.exit(23);
-                            if (ticks < 12) return;
+                            if (ticks < 16) return;
+                            emit desktop.pointerSample(outside, true);
                             break;
                         case 2:
                             emit desktop.pointerSample(outside, false);

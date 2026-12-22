@@ -68,6 +68,8 @@ void Taskbar::setHidden(bool hide) {
         emit failed("Не найден или не запускается CaelestiaOnly.exe");
         return;
     }
+    // Save the requested mode even if the shell exits before the first poll.
+    config().setValue("hideTaskbar",true);
     pending=30;
     poll.start(100);
 }

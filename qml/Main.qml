@@ -95,7 +95,6 @@ Window {
         }
         const promote = panel.visible && panel.hoveredOpen && panel.page === name && !closing.running
         closing.stop()
-        hoverClose.stop()
         panel.hoveredOpen = false
         awaitTray = false
         if (promote) {
@@ -117,8 +116,8 @@ Window {
         if (name === "apps") launcher.reset()
     }
     function openByHover(name) {
-        if (locked || panel.visible || closing.running) return
-        hoverClose.stop()
+        if (locked || closing.running || (panel.visible && (!panel.hoveredOpen || panel.page === name))) return
+        if (panel.visible) panel.hide()
         awaitTray = false
         panel.hoveredOpen = true
         if (name === "session") sessionMenu.pending = ""
@@ -134,7 +133,6 @@ Window {
         function onToggle(page) { bar.showPage(page) }
         function onFullscreen(active) {
             bar.fullscreen = active
-            if (active && panel.hoveredOpen) panel.dismiss()
         }
         function onStatsChanged() {
             const v = systemBridge.stats.volume
@@ -310,29 +308,22 @@ Window {
         property string page: ""
         property bool hoveredOpen: false
         property int resizeSteps: 0
-        readonly property bool keepHoverOpen: (topSheet && hub.textInputActive) || (page === "session" && !!sessionMenu.pending)
-        function trackPointer(pos, pressed, newPress, zone) {
+        property bool outsidePressed: false
+        readonly property bool canSwitchEdge: hoveredOpen && opened && !outsidePressed &&
+            !(topSheet && hub.textInputActive) && !(page === "session" && !!sessionMenu.pending)
+        function trackPointer(pos, pressed, newPress) {
             if (!visible || closing.running) return
-            const px = pos.x - x, py = pos.y - y
-            const inside = px >= 0 && px < width && py >= 0 && py < height
-            if (newPress && !inside) {
-                dismiss()
-                return
+            const px = pos.x - panel.x, py = pos.y - panel.y
+            const outside = px < 0 || px >= panel.width || py < 0 || py >= panel.height
+            if (newPress) outsidePressed = outside && ready
+            if (!pressed && outsidePressed) {
+                outsidePressed = false
+                if (outside) dismiss()
             }
-            if (!hoveredOpen) return
-            // The trigger strip remains valid while the sheet slides under the cursor.
-            if (inside || zone === page || pressed || !opened || keepHoverOpen)
-                hoverClose.stop()
-            else if (!hoverClose.running)
-                hoverClose.start()
         }
-        onVisibleChanged: if (!visible) {
-            hoverClose.stop()
-            hoveredOpen = false
-        }
-        Timer {
-            id: hoverClose; interval: 300
-            onTriggered: if (panel.visible && panel.hoveredOpen && !panel.keepHoverOpen) panel.dismiss()
+        onVisibleChanged: {
+            outsidePressed = false
+            if (!visible) hoveredOpen = false
         }
         readonly property bool topSheet: ["dash","music","weather","resources"].includes(page)
         readonly property bool rightSide: page==="notifications" || page==="session" || page==="utilities"
@@ -360,7 +351,6 @@ Window {
         flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint
         function dismiss() {
             if (!visible || closing.running) return
-            hoverClose.stop()
             sheet.stop()
             closing.restart()
         }

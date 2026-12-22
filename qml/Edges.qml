@@ -162,9 +162,10 @@ Item {
             if (panel.visible) {
                 if (!panel.hoveredOpen || zone === panel.page)
                     edges.consumed = zone
-                panel.trackPointer(position, pressed, newPress, zone)
+                panel.trackPointer(position, pressed, newPress)
             }
-            const next = !pressed && !panel.visible && zone !== edges.consumed ? zone : ""
+            const canOpen = !panel.visible || (panel.canSwitchEdge && zone !== panel.page && !(panel.topSheet && zone === "dash"))
+            const next = !pressed && canOpen && zone !== edges.consumed ? zone : ""
             if (next === edges.candidate) return
             edges.candidate = next
             if (next) dwell.restart()
@@ -175,7 +176,7 @@ Item {
         id: dwell
         interval: 130
         onTriggered: {
-            if (!edges.available || panel.visible || !edges.candidate || edges.held) return
+            if (!edges.available || !edges.candidate || edges.held || (panel.visible && !panel.canSwitchEdge)) return
             edges.consumed = edges.candidate
             edges.candidate = ""
             bar.openByHover(edges.consumed)
