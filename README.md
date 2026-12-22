@@ -1,12 +1,14 @@
 # LunariaShell 0.6.0
 
+**[Скачать для Windows 11 x64 (ZIP, 33 МБ)](https://github.com/Drkalkylwhite/LunariaShell/releases/download/v0.6.0/LunariaShell-0.6.0-windows-x64.zip)** · [Релиз и контрольные суммы](https://github.com/Drkalkylwhite/LunariaShell/releases/tag/v0.6.0) · [Сборка из исходников](#сборка)
+
+Закройте предыдущую версию, распакуйте ZIP в отдельную папку и запустите `CaelestiaWin.exe`. Чтобы сразу скрыть панель задач Windows, запустите `CaelestiaOnly.exe`. Вернуть панель можно через `RestoreTaskbar.cmd`.
+
 LunariaShell — независимая оболочка на C++20 и Qt Quick для Windows 11 x64, вдохновлённая [Caelestia Shell](https://github.com/caelestia-dots/shell). Работает рядом с Explorer. Автозагрузка по умолчанию выключена. Сохранены имена исполняемых файлов и папки настроек CaelestiaWin для совместимости.
 
 ![Обзор рабочего стола в режиме предпросмотра](docs/dashboard.png)
 
 [Музыка](docs/music.png) · [Микшер](docs/audio.png) · [Утилиты](docs/utilities.png) · [Оформление](docs/style.png) · [Уведомления с демонстрационными данными](docs/notifications.png) · [Управление окнами](docs/windows.png)
-
-Репозиторий содержит исходный код. Для первого запуска выполните [сборку](#сборка).
 
 ## Новое в 0.6.0
 
@@ -59,11 +61,11 @@ LunariaShell — независимая оболочка на C++20 и Qt Quick 
 
 ## Уведомления Windows
 
-Обычная версия EXE хранит до 100 событий оболочки в памяти. Кнопка «Центр Windows» вызывает Win+N. Для синхронизации уведомлений других приложений предназначен локальный пакет build/CaelestiaWin.msix с возможностью userNotificationListener. [Документация Microsoft об уведомлениях](https://learn.microsoft.com/en-us/windows/apps/develop/notifications/app-notifications/notification-listener).
+Обычная версия EXE хранит до 100 событий оболочки в памяти. Кнопка «Центр Windows» вызывает Win+N. Для синхронизации уведомлений других приложений доступен [неподписанный MSIX](https://github.com/Drkalkylwhite/LunariaShell/releases/download/v0.6.0/LunariaShell-0.6.0-windows-x64-unsigned.msix) с возможностью userNotificationListener. [Документация Microsoft об уведомлениях](https://learn.microsoft.com/en-us/windows/apps/develop/notifications/app-notifications/notification-listener).
 
-Пакет для локальной разработки не подписан. Для пакета с исполняемым кодом Windows 11 требует повышенных прав, установка затрагивает всех пользователей компьютера. Закройте CaelestiaWin. Если вы хотите установить именно эту сборку, откройте Windows PowerShell от администратора в корне проекта и выполните
+Для пакета с исполняемым кодом Windows 11 требует повышенных прав, установка затрагивает всех пользователей компьютера. Закройте CaelestiaWin. Для установки скачанного пакета откройте Windows PowerShell от администратора в папке с файлом и выполните
 
-    Add-AppxPackage -Path (Resolve-Path .\build\CaelestiaWin.msix).Path -AllowUnsigned
+    Add-AppxPackage -Path (Resolve-Path .\LunariaShell-0.6.0-windows-x64-unsigned.msix).Path -AllowUnsigned
 
 Затем запустите CaelestiaWin через «Пуск». В центре уведомлений нажмите «Разрешить доступ к уведомлениям» и ответьте на запрос Windows. При отказе проверьте настройки конфиденциальности уведомлений Windows. Отключение в оболочке прекращает чтение и очищает копию в памяти. Для отзыва системного разрешения используйте настройки Windows. [Документация Microsoft об установке неподписанных пакетов](https://learn.microsoft.com/en-us/windows/msix/package/unsigned-package).
 
