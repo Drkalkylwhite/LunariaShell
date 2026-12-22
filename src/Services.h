@@ -1,6 +1,7 @@
 #pragma once
 #include "Spectrum.h"
 #include "AppPaths.h"
+#include "WorkspaceTransition.h"
 #include <memory>
 #include <QObject>
 #include <QVariantMap>
@@ -46,6 +47,7 @@ public:
     Q_INVOKABLE void chooseWallpaper();
     Q_INVOKABLE void chooseAvatar();
     Q_INVOKABLE void workspace(int index);
+    Q_INVOKABLE void workspaceStep(int delta);
     Q_INVOKABLE void shortcut(QString name);
     Q_INVOKABLE void play(QString command);
     Q_INVOKABLE void seekMedia(double seconds);
@@ -55,6 +57,10 @@ public:
     Q_INVOKABLE void forecast(QString city);
     Q_INVOKABLE void session(QString command);
     static bool test();
+    static int liveWorkspaceTest();
+    static int nativeWorkspaceSwitchTest();
+    int completedWorkspaceTransitions() const { return workspaceTransition.completed(); }
+    bool workspaceTransitionActive() const { return workspaceTransition.active(); }
 signals:
     void changed();
     void mediaChanged();
@@ -68,11 +74,12 @@ private:
     void palette();
     void update();
     void pollDesktops();
+    void pollWorkspaceRequest();
     void request(QUrl url, bool geocode, int token);
     bool loadLocalLyrics(const QString &title, const QString &artist);
     QSettings prefs;
     QNetworkAccessManager network;
-    QTimer poll, desktopPoll, meter, forecastTimer;
+    QTimer poll, desktopPoll, workspacePoll, meter, forecastTimer;
     QFutureWatcher<QVariantMap> track;
     QVariantMap state, media, lyrics, weather;
     QVariantMap customColors;
@@ -82,7 +89,10 @@ private:
     QString activePlayerId, lastLyricsKey;
     double peak = 0;
     bool demo, mediaInitialized = false;
+    WorkspaceTransition workspaceTransition;
     qint64 settleUntil = 0;
+    int workspaceTarget = -1;
+    int queuedWorkspace = -1;
     int generation = 0, lyricsGen = 0;
     QString lastWallpaper;
     qint64 modified = -1;

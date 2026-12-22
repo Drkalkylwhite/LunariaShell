@@ -43,6 +43,7 @@ Item {
     Window {
         screen: bar.screen
         id: toastStack
+        objectName: "toastStack"
         visible: edges.available && !panel.visible && edges.toasts.length > 0
         color: "transparent"
         width: 382
@@ -194,6 +195,7 @@ Item {
     Window {
         screen: bar.screen
         id: levelPanel
+        objectName: "levelPanel"
         flags: edges.overlay
         readonly property bool bright: edges.osdMode === "brightness"
         readonly property int value: bright ? Math.max(0, bar.stats.brightness ?? 0) : Math.max(0, bar.stats.volume ?? 0)

@@ -1,6 +1,6 @@
-# LunariaShell 0.7.1
+# LunariaShell 0.7.2
 
-**[Скачать для Windows 11 x64 (ZIP)](https://github.com/Drkalkylwhite/LunariaShell/releases/download/v0.7.1/LunariaShell-0.7.1-windows-x64.zip)** · [Релиз и контрольные суммы](https://github.com/Drkalkylwhite/LunariaShell/releases/tag/v0.7.1) · [История изменений](CHANGELOG.md) · [Сборка из исходников](#сборка)
+**[Скачать для Windows 11 x64 (ZIP)](https://github.com/Drkalkylwhite/LunariaShell/releases/download/v0.7.2/LunariaShell-0.7.2-windows-x64.zip)** · [Релиз и контрольные суммы](https://github.com/Drkalkylwhite/LunariaShell/releases/tag/v0.7.2) · [История изменений](CHANGELOG.md) · [Сборка из исходников](#сборка)
 
 Закройте предыдущую версию, распакуйте ZIP в отдельную папку и запустите `CaelestiaWin.exe`. Чтобы сразу скрыть панель задач Windows, запустите `CaelestiaOnly.exe`. Вернуть панель можно через `RestoreTaskbar.cmd` или `CaelestiaOnly.exe --restore`.
 
@@ -9,6 +9,13 @@ LunariaShell — независимая оболочка на C++20 и Qt Quick 
 ![Обзор рабочего стола в режиме предпросмотра](docs/dashboard.png)
 
 [Музыка](docs/music.png) · [Ресурсы](docs/resources.png) · [Микшер](docs/audio.png) · [Лаунчер](docs/apps.png) · [Утилиты](docs/utilities.png) · [Управление окнами](docs/windows.png) · [Система](docs/system.png) · [Уведомления](docs/notifications.png)
+
+## Что нового в 0.7.2
+
+- Плавное переключение рабочих столов в стиле Caelestia с живыми DWM-превью окон и независимой панелью.
+- Исправлены прокрутка, наслаивание переходов, чёрные кадры и геометрия развёрнутых окон.
+- Частота адаптируется к монитору; на тестовом мониторе 165 Гц измерено до 156 изменившихся кадров/с в активной части перехода.
+- Закрытые панели освобождают графические ресурсы. На совместимых Windows 11 используется проверяемый прямой переход; при несовместимости — штатная анимация Windows.
 
 ## Новое в 0.7.1
 
@@ -111,10 +118,10 @@ LunariaShell — независимая оболочка на C++20 и Qt Quick 
 
 ## Уведомления Windows (MSIX)
 
-Обычная версия EXE хранит до 100 событий оболочки в памяти и открывает центр уведомлений Windows (`Win+N`). Для чтения и пересылки реальных уведомлений сторонних приложений в баннеры LunariaShell доступен [неподписанный MSIX](https://github.com/Drkalkylwhite/LunariaShell/releases/download/v0.7.1/LunariaShell-0.7.1-windows-x64-unsigned.msix) с возможностью `userNotificationListener`:
+Обычная версия EXE хранит до 100 событий оболочки в памяти и открывает центр уведомлений Windows (`Win+N`). Для чтения и пересылки реальных уведомлений сторонних приложений в баннеры LunariaShell доступен [неподписанный MSIX](https://github.com/Drkalkylwhite/LunariaShell/releases/download/v0.7.2/LunariaShell-0.7.2-windows-x64-unsigned.msix) с возможностью `userNotificationListener`:
 
 ```powershell
-Add-AppxPackage -Path (Resolve-Path .\LunariaShell-0.7.1-windows-x64-unsigned.msix).Path -AllowUnsigned
+Add-AppxPackage -Path (Resolve-Path .\LunariaShell-0.7.2-windows-x64-unsigned.msix).Path -AllowUnsigned
 ```
 
 ## Сборка

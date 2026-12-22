@@ -1,6 +1,8 @@
 #include "Services.h"
 #include "cpp/cam/hct.h"
 #include <QDateTime>
+#include <QEventLoop>
+#include <QElapsedTimer>
 #include <QImageReader>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -23,6 +25,8 @@
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
 #include <wrl/client.h>
+#include <servprov.h>
+#include <objectarray.h>
 #include <QRegularExpression>
 #include <array>
 #include <cmath>
@@ -69,6 +73,13 @@ QList<KeyStep> planWorkspaceSwitch(int current, int target, int count) {
     out.append({VK_CONTROL, true});
     out.append({VK_LWIN, true});
     return out;
+}
+
+int relativeWorkspace(int count, int actual, int inFlight, int queued, int delta) {
+    if (count < 1 || delta == 0) return -1;
+    const int base = queued >= 0 ? queued : inFlight >= 0 ? inFlight : actual;
+    if (base < 0 || base >= count) return -1;
+    return int(qBound(qint64(0), qint64(base) + delta, qint64(count - 1)));
 }
 
 void chord(WORD key, bool ctrl = false, bool shift = false, bool alt = false) {
@@ -131,6 +142,79 @@ QPair<int,int> desktops() {
     for (int i=0; i<count; ++i)
         if (ids.mid(16*i,16) == active) return {count,i};
     return {qMax(1,count), count <= 1 ? 0 : -1};
+}
+
+// The internal interface is version-specific. Do not use it unless the
+// exact service IID, OS build, desktop GUIDs and count all agree with Explorer.
+// The first seven methods are the Win11 24H2/25H2 interface layout documented
+// by the open-source VirtualDesktop and virtual-desktop-helper implementations.
+// Only GetCurrentDesktop/GetDesktops/SwitchDesktop are called.
+struct NativeVirtualDesktop : IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE IsViewVisible(IUnknown*,BOOL*)=0;
+    virtual HRESULT STDMETHODCALLTYPE GetId(GUID*)=0;
+};
+struct NativeVirtualDesktopManager : IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE GetCount(UINT*)=0;
+    virtual HRESULT STDMETHODCALLTYPE MoveViewToDesktop(IUnknown*,NativeVirtualDesktop*)=0;
+    virtual HRESULT STDMETHODCALLTYPE CanViewMoveDesktops(IUnknown*,BOOL*)=0;
+    virtual HRESULT STDMETHODCALLTYPE GetCurrentDesktop(NativeVirtualDesktop**)=0;
+    virtual HRESULT STDMETHODCALLTYPE GetDesktops(IObjectArray**)=0;
+    virtual HRESULT STDMETHODCALLTYPE GetAdjacentDesktop(NativeVirtualDesktop*,int,NativeVirtualDesktop**)=0;
+    virtual HRESULT STDMETHODCALLTYPE SwitchDesktop(NativeVirtualDesktop*)=0;
+};
+constexpr GUID immersiveShell{0xC2F03A33,0x21F5,0x47FA,{0xB4,0xBB,0x15,0x63,0x62,0xA2,0xF2,0x39}};
+constexpr GUID desktopService{0xC5E0CDCA,0x7B6E,0x41B2,{0x9F,0xC4,0xD9,0x39,0x75,0xCC,0x46,0x7B}};
+constexpr GUID desktopManagerIid{0x53F5CA0B,0x158F,0x4124,{0x90,0x0C,0x05,0x71,0x58,0x06,0x0B,0x27}};
+constexpr GUID desktopIid{0x3F07F4BE,0xB107,0x441A,{0xAF,0x0F,0x39,0xD8,0x25,0x29,0x07,0x2C}};
+
+std::function<bool()> nativeWorkspaceSwitch(int current,int target,int count) {
+    using Microsoft::WRL::ComPtr;
+    wchar_t buildString[24]{}; DWORD size=sizeof(buildString);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE,L"SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion",
+                    L"CurrentBuildNumber",RRF_RT_REG_SZ,nullptr,buildString,&size)!=ERROR_SUCCESS) return {};
+    const int build=QString::fromWCharArray(buildString).toInt();
+    // Allow known interface generations only; anything else keeps Windows'
+    // normal keyboard switching rather than attempting an unverified vtable.
+    if (build!=26100 && build!=26200 && build!=26300) return {};
+    if (count<2 || current<0 || current>=count || target<0 || target>=count) return {};
+    const wchar_t *key=L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops";
+    DWORD bytes=0;
+    if (RegGetValueW(HKEY_CURRENT_USER,key,L"VirtualDesktopIDs",RRF_RT_REG_BINARY,nullptr,nullptr,&bytes)!=ERROR_SUCCESS ||
+        bytes!=DWORD(count*sizeof(GUID))) return {};
+    QByteArray ids(int(bytes),Qt::Uninitialized);
+    if (RegGetValueW(HKEY_CURRENT_USER,key,L"VirtualDesktopIDs",RRF_RT_REG_BINARY,nullptr,ids.data(),&bytes)!=ERROR_SUCCESS) return {};
+    auto matches=[&](NativeVirtualDesktop *desk,int i) {
+        GUID expected{},actual{};
+        memcpy(&expected,ids.constData()+i*sizeof(GUID),sizeof(GUID));
+        return desk && SUCCEEDED(desk->GetId(&actual)) && IsEqualGUID(expected,actual);
+    };
+    ComPtr<IServiceProvider> shell;
+    if (FAILED(CoCreateInstance(immersiveShell,nullptr,CLSCTX_LOCAL_SERVER,
+                                IID_PPV_ARGS(shell.GetAddressOf())))) return {};
+    ComPtr<NativeVirtualDesktopManager> manager;
+    if (FAILED(shell->QueryService(desktopService,desktopManagerIid,
+            reinterpret_cast<void**>(manager.GetAddressOf()))) || !manager) return {};
+    ComPtr<IObjectArray> list;
+    if (FAILED(manager->GetDesktops(list.GetAddressOf())) || !list) return {};
+    UINT actualCount=0;
+    if (FAILED(list->GetCount(&actualCount)) || actualCount!=UINT(count)) return {};
+    ComPtr<NativeVirtualDesktop> active,chosen;
+    if (FAILED(manager->GetCurrentDesktop(active.GetAddressOf())) || !matches(active.Get(),current)) return {};
+    for(int i=0;i<count;++i) {
+        ComPtr<NativeVirtualDesktop> desktop;
+        if (FAILED(list->GetAt(UINT(i),desktopIid,reinterpret_cast<void**>(desktop.GetAddressOf()))) ||
+            !matches(desktop.Get(),i)) return {};
+        if (i==target) chosen=desktop;
+    }
+    if (!chosen) return {};
+    return [manager,chosen,current,target,count] {
+        if (desktops()!=QPair<int,int>{count,current}) return false;
+        QElapsedTimer clock; clock.start();
+        const HRESULT result=manager->SwitchDesktop(chosen.Get());
+        qInfo() << "Workspace native no-animation switch" << SUCCEEDED(result)
+                << "target" << target << "ms" << clock.elapsed();
+        return SUCCEEDED(result);
+    };
 }
 
 double soundLevel() {
@@ -361,6 +445,8 @@ Services::Services(bool preview)
     });
     connect(&poll,&QTimer::timeout,this,&Services::update);
     connect(&desktopPoll,&QTimer::timeout,this,&Services::pollDesktops);
+    connect(&workspacePoll,&QTimer::timeout,this,&Services::pollWorkspaceRequest);
+    workspacePoll.setInterval(35);
     connect(&forecastTimer,&QTimer::timeout,this,[this]{ forecast(state["city"].toString()); });
     pollDesktops();
     update();
@@ -373,7 +459,7 @@ Services::Services(bool preview)
 }
 
 void Services::pollDesktops() {
-    if (!demo && qint64(GetTickCount64()) < settleUntil) return;
+    if (!demo && workspaceTarget >= 0) return;
     const auto [count,current] = demo ? QPair<int,int>{3,1} : desktops();
     if (state["count"] != count || state["current"] != current) {
         state["count"] = count;
@@ -717,38 +803,158 @@ void Services::chooseAvatar() {
     }
 }
 
+void Services::workspaceStep(int delta) {
+    if (delta == 0) return;
+    const auto [count, actual] = demo ? QPair<int,int>{desktopCount(),currentDesktop()} : desktops();
+    const auto next = relativeWorkspace(count, actual, workspaceTarget, queuedWorkspace, delta);
+    if (next < 0) return;
+    const int previous = queuedWorkspace >= 0 ? queuedWorkspace : workspaceTarget >= 0 ? workspaceTarget : actual;
+    if (next != previous) workspace(next);
+}
+
 void Services::workspace(int index) {
-    if (demo) return;
-    auto [count, regCurrent] = desktops();
-    const bool settling = qint64(GetTickCount64()) < settleUntil;
-    const int effectiveCurrent = settling ? state.value("current", regCurrent).toInt() : regCurrent;
-    const int effectiveCount = settling ? qMax(count, state.value("count", count).toInt()) : count;
-    if (index == effectiveCount) {
-        state["count"] = effectiveCount + 1;
-        state["current"] = effectiveCount;
-        settleUntil = qint64(GetTickCount64()) + 1000;
-        emit changed();
-        QTimer::singleShot(25, this, [this] {
-            chord('D', true);
-            QTimer::singleShot(1050, this, &Services::pollDesktops);
-        });
+    if (index < 0) return;
+    if (demo) {
+        if (index < desktopCount() && index != currentDesktop()) {
+            state["current"] = index;
+            emit changed();
+        }
         return;
     }
-    if (effectiveCurrent < 0) { shortcut("tasks"); return; }
-    if (index < 0 || index >= effectiveCount || index == effectiveCurrent) return;
-    const auto seq = planWorkspaceSwitch(effectiveCurrent, index, effectiveCount);
-    if (seq.isEmpty()) return;
-    state["count"] = effectiveCount;
+    const auto [count, current] = desktops();
+    // Coalesce rapid wheel/click events while one native switch is in flight.
+    // No second SendInput may use an optimistic desktop number as its origin.
+    if (workspaceTarget >= 0) {
+        if (index <= count) queuedWorkspace = index == workspaceTarget ? -1 : index;
+        return;
+    }
+    if (current < 0) { shortcut("tasks"); return; }
+    if (index > count || index == current) return;
+    const bool create = index == count;
+    const auto seq = create ? QList<KeyStep>{} : planWorkspaceSwitch(current, index, count);
+    if (!create && seq.isEmpty()) return;
+    workspaceTarget = index;
+    queuedWorkspace = -1;
+    settleUntil = qint64(GetTickCount64()) + 2500;
+    state["count"] = create ? count + 1 : count;
     state["current"] = index;
-    settleUntil = qint64(GetTickCount64()) + 950;
     emit changed();
-    QTimer::singleShot(25, this, [this, seq] {
-        sendSequence(seq);
-        QTimer::singleShot(1000, this, &Services::pollDesktops);
-    });
+    workspacePoll.start();
+    if (create) {
+        QTimer::singleShot(25, this, [] { chord('D', true); });
+        return;
+    }
+    const bool animate=state["motion"].toBool() && !state["gameMode"].toBool();
+    auto native=animate ? nativeWorkspaceSwitch(current,index,count) : std::function<bool()>{};
+    if (native) {
+        auto perform=[this,native,seq] {
+            if (native()) return;
+            // Do not play a custom overlay over a normal Windows transition.
+            QTimer::singleShot(0,this,[this,seq] {
+                workspaceTransition.cancel();
+                sendSequence(seq);
+            });
+        };
+        if (workspaceTransition.start(index-current,perform,[index]{return desktops().second==index;}))
+            return;
+    }
+    // Unsupported/private interface unavailable: native Windows switch only.
+    QTimer::singleShot(25,this,[seq]{sendSequence(seq);});
+}
+
+void Services::pollWorkspaceRequest() {
+    if (workspaceTarget < 0) { workspacePoll.stop(); return; }
+    if (workspaceTransition.active()) return;
+    const auto [count, actual] = desktops();
+    if (actual != workspaceTarget && qint64(GetTickCount64()) < settleUntil) return;
+    const int next = queuedWorkspace;
+    const bool confirmed = actual == workspaceTarget;
+    workspaceTarget = queuedWorkspace = -1;
+    settleUntil = 0;
+    workspacePoll.stop();
+    // Reconcile to actual Windows state BEFORE consuming a queued request.
+    pollDesktops();
+    if (confirmed && next >= 0 && next <= count && next != actual)
+        workspace(next);
+}
+
+int Services::nativeWorkspaceSwitchTest() {
+    const auto [count,original]=desktops();
+    if (count<2 || original<0) return 56;
+    const int target=original==0 ? 1 : original-1;
+    auto pump=[](int ms){ QEventLoop loop; QTimer::singleShot(ms,&loop,&QEventLoop::quit); loop.exec(); };
+    auto travel=[&](int from,int to) {
+        auto action=nativeWorkspaceSwitch(from,to,count);
+        if (!action) { qWarning()<<"Workspace native interface unsupported"; return false; }
+        if (!action()) return false;
+        QElapsedTimer clock; clock.start();
+        while (desktops().second!=to && clock.elapsed()<2000) pump(20);
+        qInfo()<<"Workspace native actual"<<desktops().second<<"elapsed"<<clock.elapsed();
+        return desktops().second==to;
+    };
+    const bool out=travel(original,target);
+    pump(350);
+    bool back=desktops().second==original;
+    if (!back) back=travel(target,original);
+    if (desktops().second!=original) {
+        sendSequence(planWorkspaceSwitch(desktops().second,original,count));
+        pump(1100);
+    }
+    const bool restored=desktops().second==original;
+    qInfo()<<"Workspace native test restored"<<restored;
+    return out && back && restored ? 0 : 57;
+}
+
+int Services::liveWorkspaceTest() {
+    Services svc(false);
+    const auto [count, original] = desktops();
+    if (count < 2 || original < 0) return 52;
+    const int target = original == 0 ? 1 : original - 1;
+    // Test only the two existing workspaces. Never create or delete one.
+    // Avoid preference writes: enabling motion here affects only the test process.
+    svc.state["motion"] = true;
+    svc.state["gameMode"] = false;
+    auto pump=[](int ms) { QEventLoop loop; QTimer::singleShot(ms,&loop,&QEventLoop::quit); loop.exec(); };
+    // A burst of opposing detents before the initial OS switch has even
+    // happened: coalesce to exactly two transitions, no extra desktop.
+    const int direction=target-original;
+    const auto before=svc.completedWorkspaceTransitions();
+    QElapsedTimer clock; clock.start();
+    svc.workspaceStep(direction);
+    svc.workspaceStep(-direction);
+    svc.workspaceStep(direction);
+    svc.workspaceStep(-direction);
+    svc.workspaceStep(0);
+    while (clock.elapsed()<6500) {
+        pump(40);
+        if (svc.workspaceTarget<0 && !svc.workspaceTransitionActive() &&
+            desktops().second==original) break;
+    }
+    const int transitions=svc.completedWorkspaceTransitions()-before;
+    const bool ok=svc.workspaceTarget<0 && transitions==2 &&
+                  desktops().second==original && desktops().first==count;
+    qInfo() << "Workspace rapid wheel roundtrip" << "completed" << transitions
+            << "current" << desktops().second << "elapsed" << clock.elapsed() << "ok" << ok;
+    // Always restore original even if the native OS switch failed.
+    svc.workspaceTransition.cancel();
+    svc.workspacePoll.stop();
+    svc.workspaceTarget=svc.queuedWorkspace=-1;
+    if (desktops().second!=original) {
+        sendSequence(planWorkspaceSwitch(desktops().second, original, count));
+        pump(1100);
+    }
+    const bool restored=desktops().second==original;
+    qInfo() << "Workspace roundtrip restored" << restored;
+    return ok && restored ? 0 : 53;
 }
 
 bool Services::test() {
+    if (relativeWorkspace(3,1,-1,-1,0) != -1 ||
+        relativeWorkspace(3,0,-1,-1,-1) != 0 ||
+        relativeWorkspace(3,2,-1,-1,1) != 2 ||
+        relativeWorkspace(3,0,1,-1,1) != 2 ||
+        relativeWorkspace(3,0,1,2,-1) != 1 ||
+        relativeWorkspace(3,-1,-1,-1,1) != -1) return false;
     const auto fwd = planWorkspaceSwitch(0, 3, 5);
     if (fwd.size() != 10 || fwd[0].vk != VK_LWIN || fwd[1].vk != VK_CONTROL ||
         fwd[2].vk != VK_RIGHT || fwd[7].vk != VK_RIGHT || !fwd[8].up || !fwd[9].up) return false;

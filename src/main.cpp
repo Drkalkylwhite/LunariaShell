@@ -6,11 +6,13 @@
 #include "Taskbar.h"
 #include "Inbox.h"
 #include "WinKeys.h"
+#include "WorkspaceTransition.h"
 #include <QGuiApplication>
 #include <QFontDatabase>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
 #include <QQmlComponent>
+#include <QQuickItem>
 #include <QPointer>
 #include <QFile>
 #include <QDir>
@@ -18,9 +20,54 @@
 #include <QStandardPaths>
 #include <QSharedMemory>
 #include <QIcon>
+#include <QElapsedTimer>
+#include <QTimer>
+#include <psapi.h>
 #include <objbase.h>
 
 namespace {
+// Hidden overlays can retain their entire scene graph and D3D resources.
+// Keep them warm during rapid page switching, then release on the GUI thread.
+// The persistent bar, frame rims and visible desktop clock are never touched.
+constexpr int hiddenGraphicsDelayMs = 3000;
+void manageHiddenGraphics(QQuickWindow *bar) {
+    for (auto *window : bar->findChildren<QQuickWindow *>()) {
+        const auto name = window->objectName();
+        if (name != "panel" && name != "captureOverlay" &&
+            name != "toastStack" && name != "levelPanel" && name != "lockScreen")
+            continue;
+        auto *timer = new QTimer(window);
+        timer->setSingleShot(true);
+        timer->setInterval(hiddenGraphicsDelayMs);
+        const bool graphics = window->isPersistentGraphics();
+        const bool sceneGraph = window->isPersistentSceneGraph();
+        QObject::connect(timer, &QTimer::timeout, window, [window] {
+            if (window->isVisible()) return;
+            window->setPersistentGraphics(false);
+            window->setPersistentSceneGraph(false);
+            window->releaseResources();
+        });
+        QObject::connect(window, &QWindow::visibleChanged, timer,
+            [window, timer, graphics, sceneGraph](bool visible) {
+                if (visible) {
+                    timer->stop();
+                    window->setPersistentGraphics(graphics);
+                    window->setPersistentSceneGraph(sceneGraph);
+                } else {
+                    timer->start();
+                }
+            });
+    }
+}
+void logGraphicsMemory(const char *phase, QQuickWindow *window, qint64 elapsed) {
+    PROCESS_MEMORY_COUNTERS_EX memory{};
+    memory.cb = sizeof(memory);
+    K32GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&memory), sizeof(memory));
+    qInfo() << "Graphics memory" << phase << "elapsed" << elapsed
+            << "sceneGraph" << window->isSceneGraphInitialized()
+            << "persistent" << window->isPersistentGraphics() << window->isPersistentSceneGraph()
+            << "rss" << memory.WorkingSetSize << "private" << memory.PrivateUsage;
+}
 LONG WINAPI crashRestoreFilter(EXCEPTION_POINTERS *) {
     WinKeys::emergencyStop();   // stop swallowing Win shortcuts immediately (hook dies with the process)
     if (HANDLE stop = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\CaelestiaWin.RestoreTaskbar")) {
@@ -40,15 +87,21 @@ int main(int argc, char **argv) {
     SetUnhandledExceptionFilter(crashRestoreFilter);
     QGuiApplication app(argc, argv);
     app.setApplicationName("CaelestiaWin");
-    app.setApplicationVersion("0.7.1");
+    app.setApplicationVersion("0.7.2");
     const auto args = app.arguments();
-    const bool preview = args.contains("--preview");
+    const bool workspaceTest = args.contains("--workspace-transition-test");
+    const bool workspaceLiveTest = args.contains("--workspace-transition-live-test");
+    const bool workspaceNativeTest = args.contains("--workspace-native-switch-test");
+    const bool workspaceWheelTest = args.contains("--workspace-wheel-test");
+    const bool graphicsTest = args.contains("--graphics-memory-test");
+    const bool retainGraphics = graphicsTest && args.contains("--retain-hidden-graphics");
+    const bool preview = args.contains("--preview") || graphicsTest || workspaceTest || workspaceLiveTest || workspaceWheelTest || workspaceNativeTest;
     const bool smoke = args.contains("--smoke");
     QSharedMemory instance("CaelestiaWin-v1");
     if (!preview && !args.contains("--package-assets") && !args.contains("--radio-test") && !args.contains("--layout-test") && !args.contains("--tray-test") && !args.contains("--winkeys-test") && !instance.create(1)) return 2;
     const auto folder = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     QDir().mkpath(folder);
-    static QFile log(folder + "/shell.log");
+    static QFile log((workspaceTest || workspaceLiveTest || workspaceWheelTest || workspaceNativeTest) ? QDir::current().filePath("workspace-transition-test.log") : graphicsTest ? QDir::current().filePath("graphics-memory-test.log") : folder + "/shell.log");
     if (log.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         qInstallMessageHandler([](QtMsgType, const QMessageLogContext &, const QString &msg) {
             log.write(msg.toUtf8() + '\n');
@@ -72,6 +125,13 @@ int main(int argc, char **argv) {
                 .save("Logo"+QString::number(size)+".png")) return 16;
         }
         return 0;
+    }
+    if (workspaceNativeTest) return Services::nativeWorkspaceSwitchTest();
+    if (workspaceLiveTest) return Services::liveWorkspaceTest();
+    if (workspaceTest) {
+        const bool ok = WorkspaceTransition::test();
+        qInfo() << "Workspace transition render test" << ok;
+        return ok ? 0 : 51;
     }
     if (args.contains("--radio-test")) {
         Radios probe(false);
@@ -162,6 +222,30 @@ int main(int argc, char **argv) {
     engine.load(QUrl("qrc:/qml/Main.qml"));
     auto bar = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
     if (!bar) return 4;
+    if (workspaceWheelTest) {
+        QQuickItem *indicator = nullptr;
+        for (auto *item : bar->findChildren<QQuickItem *>("workspaceIndicator"))
+            if (item->isVisible()) { indicator = item; break; }
+        if (!indicator) return 54;
+        auto event = [indicator](int angle, int pixels) {
+            return QMetaObject::invokeMethod(indicator, "scrollDelta",
+                Q_ARG(QVariant,QVariant(angle)), Q_ARG(QVariant,QVariant(pixels)));
+        };
+        bool ok = services.currentDesktop()==1 && event(0,0) && services.currentDesktop()==1
+            && event(60,0) && services.currentDesktop()==1
+            && event(60,0) && services.currentDesktop()==0
+            && event(120,0) && services.currentDesktop()==0
+            && event(-120,0) && services.currentDesktop()==1
+            && event(0,0) && services.currentDesktop()==1
+            && event(0,-24) && services.currentDesktop()==1
+            && event(0,-24) && services.currentDesktop()==2
+            && event(0,0) && services.currentDesktop()==2
+            && event(-120,0) && services.currentDesktop()==2
+            && event(240,0) && services.currentDesktop()==0;
+        qInfo() << "Workspace wheel test" << ok << "desktop" << services.currentDesktop();
+        return ok ? 0 : 55;
+    }
+    if (!retainGraphics) manageHiddenGraphics(bar);
     if (!preview && !desktop.attach(bar)) return 5;
     QQmlComponent secondaryComponent(&engine,QUrl("qrc:/qml/Main.qml"));
     QMap<QScreen*,QPointer<QQuickWindow>> secondary;
@@ -183,6 +267,7 @@ int main(int argc, char **argv) {
                 {{"secondary",true}}));
             if (!window) continue;
             window->QObject::setParent(&engine);
+            manageHiddenGraphics(window);
             window->setScreen(screen);
             window->setPosition(screen->geometry().topLeft());
             window->show();
@@ -203,6 +288,69 @@ int main(int argc, char **argv) {
         restorePins();
     }
     taskbar.start();
+    if (graphicsTest) {
+        auto *panel = bar->findChild<QQuickWindow *>("panel");
+        if (!panel) return 6;
+        auto *test = new QTimer(&app);
+        QElapsedTimer elapsed;
+        elapsed.start();
+        auto open = [&] { emit desktop.toggle("dash"); };
+        // Open, briefly hide, reopen warm, hide past the grace period,
+        // then reopen cold and verify rendering (not just QML visibility).
+        QObject::connect(test, &QTimer::timeout, &app,
+            [&, panel, test, phase = 0, phaseStart = qint64(0)]() mutable {
+                const auto now = elapsed.elapsed();
+                const auto age = now - phaseStart;
+                auto advance = [&] { ++phase; phaseStart = now; };
+                const auto ready = [&] {
+                    return panel->isVisible() && panel->property("opened").toBool()
+                        && panel->isSceneGraphInitialized();
+                };
+                if (age > 12000) { qWarning() << "Graphics test timed out" << phase; app.exit(41); return; }
+                switch (phase) {
+                case 0:
+                    if (age < 2000) return;
+                    logGraphicsMemory("idle", panel, now);
+                    open(); advance(); return;
+                case 1:
+                    if (!ready() || age < 1000) return;
+                    if (panel->grabWindow().isNull()) { app.exit(42); return; }
+                    logGraphicsMemory("open", panel, age);
+                    panel->hide(); advance(); return;
+                case 2:
+                    if (age < 350) return;
+                    if (!panel->isPersistentSceneGraph() || !panel->isPersistentGraphics()) { app.exit(43); return; }
+                    open(); advance(); return;
+                case 3:
+                    if (!ready()) return;
+                    logGraphicsMemory("warm-reopen", panel, age);
+                    panel->hide(); advance(); return;
+                case 4:
+                    if (age < hiddenGraphicsDelayMs + 1500) return;
+                    logGraphicsMemory("hidden", panel, age);
+                    if (!retainGraphics && (panel->isPersistentGraphics() || panel->isPersistentSceneGraph()
+                                            || panel->isSceneGraphInitialized())) { app.exit(44); return; }
+                    if (!bar->isSceneGraphInitialized()) { app.exit(45); return; }
+                    open(); advance(); return;
+                case 5:
+                    if (!ready()) return;
+                    logGraphicsMemory("cold-reopen", panel, age);
+                    if (!panel->isPersistentGraphics() || !panel->isPersistentSceneGraph()
+                        || !panel->grabWindow().save("reopened.png")) { app.exit(46); return; }
+                    panel->hide(); advance(); return;
+                case 6:
+                    if (age < hiddenGraphicsDelayMs + 1500) return;
+                    logGraphicsMemory("final-hidden", panel, age);
+                    if (!retainGraphics && panel->isSceneGraphInitialized()) { app.exit(47); return; }
+                    test->stop();
+                    app.exit(qmlWarnings ? 18 : 0); return;
+                }
+            });
+        test->start(50);
+        const int result = app.exec();
+        if (SUCCEEDED(com)) CoUninitialize();
+        return result;
+    }
     int resizeFrames = 0;
     if (preview || smoke) {
         auto panel = bar->findChild<QQuickWindow *>("panel");

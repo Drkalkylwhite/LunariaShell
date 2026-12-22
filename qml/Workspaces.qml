@@ -2,6 +2,7 @@ import QtQuick
 
 Rectangle {
     id: root
+    objectName: "workspaceIndicator"
     property bool horizontal: false
     property int pitch: horizontal ? 34 : (bar.height < 630 ? 28 : 34)
     readonly property int count: Math.max(1, services.state.count || 1)
@@ -124,6 +125,30 @@ Rectangle {
     }
 
     property int hoverIndex: -1
+    property real wheelRemainder: 0
+    property bool wheelPixels: false
+    Timer { id: wheelExpiry; interval: 220; onTriggered: root.wheelRemainder = 0 }
+
+    // One workspace per detent. Ignore zero-axis/end events, accumulate small
+    // high-resolution deltas, and never turn a touchpad's gesture end into
+    // an unsolicited forward switch.
+    function scrollDelta(angle, pixels) {
+        const usePixels = angle === 0 && pixels !== 0
+        const delta = usePixels ? pixels : angle
+        if (!delta) return
+        if (wheelPixels !== usePixels || wheelRemainder * delta < 0)
+            wheelRemainder = 0
+        wheelPixels = usePixels
+        wheelRemainder += delta
+        const threshold = usePixels ? 48 : 120
+        const steps = Math.floor(Math.abs(wheelRemainder) / threshold)
+        if (steps > 0) {
+            const sign = wheelRemainder > 0 ? 1 : -1
+            wheelRemainder -= sign * steps * threshold
+            services.workspaceStep(-sign * steps)
+        }
+        wheelExpiry.restart()
+    }
 
     GlyphGrid {
         id: baseGlyphs
@@ -203,10 +228,8 @@ Rectangle {
             else services.shortcut("tasks")
         }
         onWheel: wheel => {
-            const n = root.count
-            if (n <= 1) return
-            const next = Math.max(0, Math.min(n - 1, root.active + (wheel.angleDelta.y > 0 ? -1 : 1)))
-            if (next !== root.active) services.workspace(next)
+            wheel.accepted = true
+            root.scrollDelta(wheel.angleDelta.y, wheel.pixelDelta.y)
         }
     }
 }

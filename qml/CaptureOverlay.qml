@@ -3,6 +3,7 @@ import QtQuick.Window
 
 Window {
     id: capWin
+    objectName: "captureOverlay"
     visible: !bar.secondary && captureBridge.active
     x: 0; y: 0
     width: Screen.width; height: Screen.height
