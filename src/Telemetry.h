@@ -26,6 +26,7 @@ public:
 
 private:
     void initGpu();
+    void releaseGpu();
     int sampleGpu();
     double sampleVramUsedGb() const;
     void sampleSensors(QVariantMap &metrics, bool demo);
@@ -37,6 +38,8 @@ private:
     void *pdhQuery = nullptr;
     void *pdhCounter = nullptr;
     bool pdhPrimed = false;
+    bool gpuInitialized = false;
+    qint64 lastDetailedTick = 0;
 
     // Optional NVML dynamic loader (zero hard dependency)
     HMODULE nvmlLib = nullptr;

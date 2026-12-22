@@ -348,14 +348,21 @@ Services::Services(bool preview)
         mediaInitialized = true;
     });
     connect(&meter,&QTimer::timeout,this,[this] {
-        specBands = fft.bands();
-        emit spectrumChanged();
-        peak = soundLevel();
-        emit peakChanged();
+        const auto nextBands = fft.bands();
+        if (nextBands != specBands) {
+            specBands = nextBands;
+            emit spectrumChanged();
+        }
+        const auto nextPeak = soundLevel();
+        if (nextPeak != peak) {
+            peak = nextPeak;
+            emit peakChanged();
+        }
     });
     connect(&poll,&QTimer::timeout,this,&Services::update);
     connect(&desktopPoll,&QTimer::timeout,this,&Services::pollDesktops);
     connect(&forecastTimer,&QTimer::timeout,this,[this]{ forecast(state["city"].toString()); });
+    pollDesktops();
     update();
     if (!demo) {
         poll.start(1400);
@@ -376,7 +383,8 @@ void Services::pollDesktops() {
 }
 
 void Services::update() {
-    pollDesktops();
+    // Workspace state has its own 260 ms timer. Avoid doing the same
+    // registry/desktop enumeration again on each wallpaper/media tick.
     wchar_t file[4096]{};
     SystemParametersInfoW(SPI_GETDESKWALLPAPER,4096,file,0);
     auto path = QString::fromWCharArray(file);

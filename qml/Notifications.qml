@@ -3,7 +3,7 @@ import QtQuick
 Item {
     id: center
     property bool confirm: false
-    property var collapsed: ({})
+    readonly property var collapsed: bar.notificationCollapsed
     property int filter: 0
     property string expanded: ""
     readonly property string todayKey: Qt.formatDate(bar.now, "yyyy-MM-dd")
@@ -147,7 +147,7 @@ Item {
                             onClicked: {
                                 let next = Object.assign({}, center.collapsed)
                                 next[groupBlock.appName] = !next[groupBlock.appName]
-                                center.collapsed = next
+                                bar.notificationCollapsed = next
                             }
                         }
                     }

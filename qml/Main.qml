@@ -59,6 +59,8 @@ Window {
     property string lastNetwork: systemBridge.stats.network || ""
     property var events: []
     property bool unread: false
+    property var notificationCollapsed: ({})
+    property int windowTabMode: 0
     property int serial: 0
     property bool awaitTray: false
     readonly property var pinnedKeys: services.state.pins || []
@@ -132,11 +134,15 @@ Window {
     function showPage(name) {
         if (locked) return
         const pages=["settings","wifi","bluetooth","keys","monitors","system"]
-        if (pages.indexOf(name)>0) {
-            nexus.select(pages.indexOf(name))
-            if (panel.visible && panel.page==="settings") return
+        const section = pages.indexOf(name)
+        if (section >= 0) {
+            panel.settingsSection = section
+            if (panel.visible && panel.preferences && nexusLoader.item) {
+                nexusLoader.item.select(section)
+                if (section > 0) return
+            }
             name="settings"
-        } else if (name==="settings") nexus.select(0)
+        }
         if (name === "capture") { panel.hide(); captureBridge.begin(); return }
         if (panel.visible && panel.page === name && !closing.running && !panel.hoveredOpen) {
             panel.dismiss()
@@ -152,7 +158,7 @@ Window {
             return
         }
         if (name==="notifications") { unread=false; inbox.refresh() }
-        if (name === "session") sessionMenu.pending = ""
+        if (name === "session" && sessionLoader.item) sessionLoader.item.pending = ""
         if (panel.visible && panel.topSheet && hub.pages.includes(name)) { panel.page=name; return }
         if (panel.visible) panel.hide()
         body.progress=0
@@ -162,14 +168,20 @@ Window {
         systemBridge.focusPanel(panel)
         panel.requestActivate()
         sheet.restart()
-        if (name === "apps") { launcher.reset(); Qt.callLater(() => launcher.reset()) }
+        if (name === "apps" && launcherLoader.item) {
+            const item = launcherLoader.item
+            item.reset()
+            Qt.callLater(() => {
+                if (panel.visible && panel.page === "apps" && launcherLoader.item === item) item.reset()
+            })
+        }
     }
     function openByHover(name) {
         if (locked || services.state.gameMode || closing.running || (panel.visible && (!panel.hoveredOpen || panel.page === name))) return
         if (panel.visible) panel.hide()
         awaitTray = false
         panel.hoveredOpen = true
-        if (name === "session") sessionMenu.pending = ""
+        if (name === "session" && sessionLoader.item) sessionLoader.item.pending = ""
         body.progress = 0
         panel.page = name
         panel.show()
@@ -416,17 +428,19 @@ Window {
         transientParent: null
         screen: bar.screen
         readonly property bool preferences: page==="settings"
-        readonly property int visiblePages: [hub, controls, sessionMenu, utilitiesView, dockView, launcher, audioView,
-                                             windowsView, notificationView, trayView, nexus].filter(item=>item.visible).length
+        property int settingsSection: 0
+        readonly property int visiblePages: [hub, controlsLoader.item, sessionLoader.item, utilitiesLoader.item,
+            dockLoader.item, launcherLoader.item, audioLoader.item, windowsLoader.item,
+            notificationLoader.item, trayLoader.item, nexusLoader.item].filter(item => item && item.visible).length
         objectName: "panel"
         readonly property bool ready: !sheet.running && body.progress === 1
-        readonly property bool opened: ready && (!preferences || !nexus.moving) && (!topSheet || (!hub.moving && !wide.running && !tall.running))
+        readonly property bool opened: ready && visiblePages === 1 && (!preferences || (nexusLoader.item && !nexusLoader.item.moving)) && (!topSheet || (!hub.moving && !wide.running && !tall.running))
         property string page: ""
         property bool hoveredOpen: false
         property int resizeSteps: 0
         property bool outsidePressed: false
         readonly property bool canSwitchEdge: hoveredOpen && opened && !outsidePressed &&
-            !(topSheet && hub.textInputActive) && !(page === "session" && !!sessionMenu.pending)
+            !(topSheet && hub.textInputActive) && !(page === "session" && !!sessionLoader.item?.pending)
         function trackPointer(pos, pressed, newPress) {
             if (!visible || closing.running) return
             const px = pos.x - panel.x, py = pos.y - panel.y
@@ -453,11 +467,11 @@ Window {
         readonly property int availH: bar.horizontalBar ? (bar.screen.height - bar.height) : bar.height
         readonly property int topMaxWidth: Math.min(availW, 1000 + 40)
         readonly property int topMaxHeight: Math.min(availH, 518)
-        readonly property int contentWidth: page === "session" ? sessionMenu.pending ? 380 : 112 : page === "utilities" ? 360 : rightSide ? 430 : page==="tray" ? 420 : topSheet ? Math.round(hubWidth) : page === "apps" ? 632 :
+        readonly property int contentWidth: page === "session" ? sessionLoader.item?.pending ? 380 : 112 : page === "utilities" ? 360 : rightSide ? 430 : page==="tray" ? 420 : topSheet ? Math.round(hubWidth) : page === "apps" ? 632 :
             page === "dock" ? Math.min(bar.screen.width-100, 202+Math.min(10,systemBridge.windows.length)*54) :
             page === "windows" ? 490 : page === "controls" || page === "style" ? 420 : 372
         width: preferences ? Math.min(availW-16, Math.round(height*16/9),1180) : topSheet ? topMaxWidth : Math.min(availW, contentWidth + (centered ? 40 : 20))
-        height: preferences ? Math.min(availH-18,Math.max(520,Math.round(availH*0.70))) : topSheet ? topMaxHeight : Math.min(availH, page==="session" ? sessionMenu.pending ? 208 : 620 : page === "utilities" ? utilitiesView.panelHeight : rightSide ? availH : page==="tray" ? 540 : page === "dock" ? 84 : page === "style" ? 629 : page === "controls" ? 566 : page === "apps" ? launcher.panelHeight : page === "windows" ? 590 : audioView.panelHeight)
+        height: preferences ? Math.min(availH-18,Math.max(520,Math.round(availH*0.70))) : topSheet ? topMaxHeight : Math.min(availH, page==="session" ? sessionLoader.item?.pending ? 208 : 620 : page === "utilities" ? (utilitiesLoader.item?.panelHeight ?? 468) : rightSide ? availH : page==="tray" ? 540 : page === "dock" ? 84 : page === "style" ? 629 : page === "controls" ? 566 : page === "apps" ? (launcherLoader.item?.panelHeight ?? 528) : page === "windows" ? 590 : (audioLoader.item?.panelHeight ?? 180))
         Behavior on height { enabled: (panel.page==="apps" || panel.page==="audio") && panel.ready && panel.visible; Motion {} }
         x: rightSide ? edges.widthRight - width : centered ? edges.widthLeft + Math.round((availW - width) / 2) : (bar.barPos === "right" ? edges.widthRight - width : edges.widthLeft)
         y: edges.topBound + (page==="notifications" || topSheet ? 0 : preferences || page === "windows" || page==="session" ? Math.round((availH-height)/2) : availH-height)
@@ -471,7 +485,7 @@ Window {
             sheet.stop()
             closing.restart()
         }
-        Shortcut { enabled: !panel.preferences || nexus.recording<0; sequences: ["Escape"]; onActivated: panel.dismiss() }
+        Shortcut { enabled: !panel.preferences || (nexusLoader.item?.recording ?? -1)<0; sequences: ["Escape"]; onActivated: panel.dismiss() }
         Motion { id: sheet; target: body; property: "progress"; kind: Motion.Standard; factor: 0.78; from: 0; to: 1 }
         Motion {
             id: closing; target: body; property: "progress"; kind: Motion.Exit; to: 0
@@ -541,16 +555,27 @@ Window {
                 scale: Math.min(1,parent.width/width,parent.height/height)
                 visible: panel.topSheet
             }
-            Nexus { id: nexus; anchors.fill: parent; visible: panel.preferences }
-            Controls { id: controls; anchors.fill: parent; visible: panel.page === "controls" || panel.page === "style" }
-            Session { id: sessionMenu; anchors.fill: parent; visible: panel.page === "session" }
-            Utilities { id: utilitiesView; anchors.fill: parent; visible: panel.page === "utilities" }
-            Dock { id: dockView; anchors.fill: parent; visible: panel.page === "dock" }
-            Launcher { id: launcher; anchors.fill: parent; visible: panel.page === "apps" }
-            AudioPanel { id: audioView; anchors.fill: parent; visible: panel.page === "audio" }
-            WindowsPanel { id: windowsView; anchors.fill: parent; visible: panel.page === "windows" }
-            Notifications { id: notificationView; anchors.fill: parent; visible: panel.page === "notifications" }
-            TrayPanel { id: trayView; anchors.fill: parent; visible: panel.page === "tray" }
+            // Instantiate only the active transient panel. Merely hiding a QML item leaves
+            // its bindings, delegates, data and image resources alive on every monitor.
+            component PanelLoader: Loader {
+                anchors.fill: parent
+                asynchronous: false
+            }
+            PanelLoader {
+                id: nexusLoader
+                active: panel.visible && panel.preferences
+                sourceComponent: Nexus {}
+                onLoaded: item.select(panel.settingsSection)
+            }
+            PanelLoader { id: controlsLoader; active: panel.visible && (panel.page === "controls" || panel.page === "style"); sourceComponent: Controls {} }
+            PanelLoader { id: sessionLoader; active: panel.visible && panel.page === "session"; sourceComponent: Session {} }
+            PanelLoader { id: utilitiesLoader; active: panel.visible && panel.page === "utilities"; sourceComponent: Utilities {} }
+            PanelLoader { id: dockLoader; active: panel.visible && panel.page === "dock"; sourceComponent: Dock {} }
+            PanelLoader { id: launcherLoader; active: panel.visible && panel.page === "apps"; sourceComponent: Launcher {} }
+            PanelLoader { id: audioLoader; active: panel.visible && panel.page === "audio"; sourceComponent: AudioPanel {} }
+            PanelLoader { id: windowsLoader; active: panel.visible && panel.page === "windows"; sourceComponent: WindowsPanel {} }
+            PanelLoader { id: notificationLoader; active: panel.visible && panel.page === "notifications"; sourceComponent: Notifications {} }
+            PanelLoader { id: trayLoader; active: panel.visible && panel.page === "tray"; sourceComponent: TrayPanel {} }
         }
     }
 }

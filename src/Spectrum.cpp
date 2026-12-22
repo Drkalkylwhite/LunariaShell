@@ -39,18 +39,31 @@ void fft256(std::array<std::complex<double>, kFftSize> &a) {
 
 void computeBands(const std::array<double, kFftSize> &ring, int writePos, std::array<double, Spectrum::kBands> &out) {
     std::array<std::complex<double>, kFftSize> buf{};
+    static const auto window = [] {
+        std::array<double, kFftSize> values{};
+        for (int i = 0; i < kFftSize; ++i)
+            values[i] = 0.5 * (1.0 - std::cos(2.0 * kPi * i / double(kFftSize - 1)));
+        return values;
+    }();
     for (int i = 0; i < kFftSize; ++i) {
         const double sample = ring[(writePos + i) % kFftSize];
-        const double hann = 0.5 * (1.0 - std::cos(2.0 * kPi * i / double(kFftSize - 1)));
-        buf[i] = std::complex<double>(sample * hann, 0.0);
+        buf[i] = std::complex<double>(sample * window[i], 0.0);
     }
     fft256(buf);
-    constexpr int half = kFftSize / 2;
+    static const auto bounds = [] {
+        std::array<std::array<int, 2>, Spectrum::kBands> values{};
+        constexpr int half = kFftSize / 2;
+        for (int b = 0; b < Spectrum::kBands; ++b) {
+            const double t0 = double(b) / double(Spectrum::kBands);
+            const double t1 = double(b + 1) / double(Spectrum::kBands);
+            const int i0 = qBound(1, int(std::floor(std::pow(half, t0))), half - 1);
+            const int i1 = qBound(i0 + 1, int(std::ceil(std::pow(half, t1))), half);
+            values[b] = {i0, i1};
+        }
+        return values;
+    }();
     for (int b = 0; b < Spectrum::kBands; ++b) {
-        const double t0 = double(b) / double(Spectrum::kBands);
-        const double t1 = double(b + 1) / double(Spectrum::kBands);
-        const int i0 = qBound(1, int(std::floor(std::pow(half, t0))), half - 1);
-        const int i1 = qBound(i0 + 1, int(std::ceil(std::pow(half, t1))), half);
+        const auto [i0, i1] = bounds[b];
         double mag = 0.0;
         for (int k = i0; k < i1; ++k) mag = std::max(mag, std::abs(buf[k]));
         const double norm = std::min(1.0, std::log1p(mag * 0.45) / 2.6);

@@ -3,7 +3,8 @@ import QtQuick
 Item {
     id: view
     property int revision: 0
-    property int tabMode: 0 // 0=Overview thumbnails, 1=List, 2=Rules
+    property int tabMode: bar.windowTabMode // 0=Overview thumbnails, 1=List, 2=Rules
+    onTabModeChanged: bar.windowTabMode = tabMode
     property int thumbRev: 0
     onVisibleChanged: if (visible) thumbRev++
     Connections {

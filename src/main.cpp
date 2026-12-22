@@ -40,7 +40,7 @@ int main(int argc, char **argv) {
     SetUnhandledExceptionFilter(crashRestoreFilter);
     QGuiApplication app(argc, argv);
     app.setApplicationName("CaelestiaWin");
-    app.setApplicationVersion("0.7.0");
+    app.setApplicationVersion("0.7.1");
     const auto args = app.arguments();
     const bool preview = args.contains("--preview");
     const bool smoke = args.contains("--smoke");

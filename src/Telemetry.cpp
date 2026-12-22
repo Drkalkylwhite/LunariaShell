@@ -307,26 +307,38 @@ void queryWmiSensors(int &cpuTemp, int &gpuTemp, int &fanRpm) {
 }
 }
 
-Telemetry::Telemetry() {
-    initGpu();
-}
+Telemetry::Telemetry() = default;
 
 Telemetry::~Telemetry() {
     setKeepAwake(false);
+    releaseGpu();
+}
+
+void Telemetry::releaseGpu() {
     if (dxgiAdapter3) {
         reinterpret_cast<IDXGIAdapter3 *>(dxgiAdapter3)->Release();
         dxgiAdapter3 = nullptr;
     }
     if (pdhQuery) PdhCloseQuery(reinterpret_cast<PDH_HQUERY>(pdhQuery));
+    pdhQuery = nullptr;
+    pdhCounter = nullptr;
+    pdhPrimed = false;
     if (nvmlLib) {
         if (nvmlReady) {
             if (auto fn = reinterpret_cast<NvmlShutdownFn>(GetProcAddress(nvmlLib, "nvmlShutdown"))) fn();
         }
         FreeLibrary(nvmlLib);
     }
+    nvmlLib = nullptr;
+    nvmlReady = false;
+    nvmlDevice = nullptr;
+    gpuInitialized = false;
+    lastSensorTick = 0;
 }
 
 void Telemetry::initGpu() {
+    if (gpuInitialized) return;
+    gpuInitialized = true;
     ComPtr<IDXGIFactory1> factory;
     if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
         ComPtr<IDXGIAdapter1> adapter;
@@ -554,10 +566,26 @@ void Telemetry::sampleNetwork(QVariantMap &metrics, bool demo) {
 }
 
 void Telemetry::sampleInto(QVariantMap &metrics, bool demo, bool detailed) {
+    const qint64 now = qint64(GetTickCount64());
+    // The full GPU/PDH/NVML stack is only needed by the Resources panel.
+    // Keep it warm across brief tab switches, but release driver handles and
+    // process history after a longer idle period. Never sample GPU from an
+    // eagerly evaluated QVariantMap default argument.
+    if (!demo && detailed) {
+        initGpu();
+        lastDetailedTick = now;
+    } else if (gpuInitialized && now - lastDetailedTick >= 30000) {
+        releaseGpu();
+        prevProcTime.clear();
+        cachedProcesses.clear();
+        prevProcTick = 0;
+        metrics.remove("processes");
+    }
     metrics["gpuName"] = gpuName;
     metrics["gpuVramGb"] = gpuVramGb;
-    metrics["gpu"] = demo ? 14 : (detailed ? sampleGpu() : metrics.value("gpu", sampleGpu()));
-    const qint64 now = qint64(GetTickCount64());
+    if (demo) metrics["gpu"] = 14;
+    else if (detailed) metrics["gpu"] = sampleGpu();
+    else if (!metrics.contains("gpu")) metrics["gpu"] = -1;
     if (cachedDisks.isEmpty() || (now - lastDiskTick) >= 10000) {
         cachedDisks = listDisks();
         lastDiskTick = now;
@@ -752,6 +780,20 @@ bool Telemetry::test() {
     if (computeRate(100, 500, 500) != 0.0 || computeRate(500, 100, 0) != 0.0) return false;
     if (listDisks().isEmpty()) return false;
     Telemetry t;
+    QVariantMap metrics;
+    t.sampleInto(metrics, false, false);
+    if (t.gpuInitialized || metrics.value("gpu").toInt() != -1) return false;
+    t.sampleInto(metrics, true, true);
+    if (t.gpuInitialized || metrics.value("gpu").toInt() != 14) return false;
+    // Exercise idle expiry without relying on physical GPU availability.
+    t.gpuInitialized = true;
+    t.lastDetailedTick = qint64(GetTickCount64()) - 30001;
+    t.prevProcTime.insert(1, 1);
+    t.cachedProcesses = {QVariantMap{{"name", "test"}}};
+    metrics["processes"] = t.cachedProcesses;
+    t.sampleInto(metrics, false, false);
+    if (t.gpuInitialized || !t.prevProcTime.isEmpty() || !t.cachedProcesses.isEmpty() ||
+        metrics.contains("processes")) return false;
     if (t.sampleProcesses(false).isEmpty()) return false;
     return true;
 }

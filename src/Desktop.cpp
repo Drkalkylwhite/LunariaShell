@@ -542,8 +542,10 @@ void Desktop::onClipboardDataChanged() {
 void Desktop::loadClipboard() {
     QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "CaelestiaWin", "Shell");
     const auto saved = prefs.value("clipboard/items").toStringList();
-    for (const auto &s : saved)
-        if (!s.isEmpty()) clipHistory << QVariantMap{{"text", s}, {"time", "—"}};
+    for (const auto &s : saved) {
+        if (clipHistory.size() >= 40) break;
+        if (!s.isEmpty() && s.size() <= 4000) clipHistory << QVariantMap{{"text", s}, {"time", "—"}};
+    }
 }
 
 void Desktop::saveClipboard() {
@@ -995,9 +997,13 @@ void Desktop::setKeepAwake(bool enabled) {
 }
 
 void Desktop::refreshAudio() {
-    sessions = telemetry.audioSessions(demo);
-    if (!demo || devices.isEmpty()) devices = telemetry.audioDevices(demo);
-    if (!demo || inputs.isEmpty()) inputs = telemetry.audioInputDevices(demo);
+    auto nextSessions = telemetry.audioSessions(demo);
+    auto nextDevices = !demo || devices.isEmpty() ? telemetry.audioDevices(demo) : devices;
+    auto nextInputs = !demo || inputs.isEmpty() ? telemetry.audioInputDevices(demo) : inputs;
+    if (nextSessions == sessions && nextDevices == devices && nextInputs == inputs) return;
+    sessions = std::move(nextSessions);
+    devices = std::move(nextDevices);
+    inputs = std::move(nextInputs);
     emit audioAppsChanged();
 }
 

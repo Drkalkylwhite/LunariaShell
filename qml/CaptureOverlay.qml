@@ -33,6 +33,9 @@ Window {
             raise()
             systemBridge.focusPanel(capWin)
             requestActivate()
+        } else {
+            // Do not retain potentially thousands of annotation points between captures.
+            resetState()
         }
     }
 
@@ -47,37 +50,43 @@ Window {
     // Frozen desktop background
     Image {
         anchors.fill: parent
-        source: captureBridge.source
+        source: capWin.visible ? captureBridge.source : ""
         cache: false
         smooth: false
     }
 
-    // Dimmed scrim outside the selected region
-    Canvas {
+    // Flat scene-graph rectangles avoid allocating and repainting a full-screen
+    // RGBA Canvas just to make a rectangular transparent hole.
+    Item {
         id: scrim
         anchors.fill: parent
-        property real rx: capWin.selX; property real ry: capWin.selY
-        property real rw: capWin.selW; property real rh: capWin.selH
-        onRxChanged: requestPaint(); onRyChanged: requestPaint()
-        onRwChanged: requestPaint(); onRhChanged: requestPaint()
-        onPaint: {
-            const c = getContext("2d")
-            c.reset()
-            c.fillStyle = "rgba(8, 10, 18, 0.56)"
-            c.fillRect(0, 0, width, height)
-            if (rw > 4 && rh > 4) {
-                c.clearRect(rx, ry, rw, rh)
-                c.strokeStyle = theme.primary
-                c.lineWidth = 2
-                c.strokeRect(rx + 1, ry + 1, rw - 2, rh - 2)
-            }
+        readonly property color shade: Qt.rgba(8 / 255, 10 / 255, 18 / 255, 0.56)
+        readonly property bool cutout: capWin.selW > 4 && capWin.selH > 4
+        readonly property real rx: cutout ? capWin.selX : 0
+        readonly property real ry: cutout ? capWin.selY : height
+        readonly property real rw: cutout ? capWin.selW : 0
+        readonly property real rh: cutout ? capWin.selH : 0
+        Rectangle { width: scrim.width; height: scrim.ry; color: scrim.shade }
+        Rectangle { y: scrim.ry + scrim.rh; width: scrim.width; height: Math.max(0, scrim.height-y); color: scrim.shade }
+        Rectangle { y: scrim.ry; width: scrim.rx; height: scrim.rh; color: scrim.shade }
+        Rectangle { x: scrim.rx + scrim.rw; y: scrim.ry; width: Math.max(0, scrim.width-x); height: scrim.rh; color: scrim.shade }
+        Rectangle {
+            visible: scrim.cutout; x: scrim.rx; y: scrim.ry; width: scrim.rw; height: scrim.rh
+            color: "transparent"; border.width: 2; border.color: theme.primary
         }
     }
 
     // Live vector annotations canvas
     Canvas {
         id: drawCanvas
-        anchors.fill: parent
+        // The large raster surface exists only when annotations need it.
+        readonly property bool hasInk: capWin.visible && (capWin.strokes.length > 0 || capWin.currentStroke !== null)
+        width: hasInk ? parent.width : 1
+        height: hasInk ? parent.height : 1
+        visible: hasInk
+        onVisibleChanged: if (visible) requestPaint()
+        onWidthChanged: if (visible) requestPaint()
+        onHeightChanged: if (visible) requestPaint()
         onPaint: {
             const c = getContext("2d")
             c.reset()

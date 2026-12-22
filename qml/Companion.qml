@@ -3,7 +3,7 @@ import QtQuick
 // A small original headphone-wearing cat, drawn in theme colours.
 Item {
     id: pet
-    property bool playing: !!services.media.playing && visible && panel.visible && services.state.motion
+    property bool playing: !!services.media.playing && visible && panel.visible && services.state.motion && !services.state.gameMode
     property real beat: 0
     SequentialAnimation on beat {
         running: pet.playing; loops: Animation.Infinite
@@ -18,8 +18,11 @@ Item {
         property color shell: theme.primary
         property color fill: theme.card
         property color blush: theme.tertiary
-        onBounceChanged: requestPaint()
-        onOutlineChanged: requestPaint()
+        onBounceChanged: if (visible) requestPaint()
+        onOutlineChanged: if (visible) requestPaint()
+        onShellChanged: if (visible) requestPaint()
+        onFillChanged: if (visible) requestPaint()
+        onBlushChanged: if (visible) requestPaint()
         onVisibleChanged: if(visible) requestPaint()
         onPaint: {
             const c=getContext("2d"), b=bounce

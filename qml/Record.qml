@@ -24,10 +24,11 @@ Item {
         property real angle: disc.phase
         property real percent: disc.progress
         property var levels: disc.samples
-        Behavior on percent { Motion { kind: Motion.Standard; factor: 1.5 } }
-        onInkChanged: requestPaint()
+        Behavior on percent { Motion { kind: Motion.Standard; factor: 1.5; instant: !disc.visible || (!panel.visible && !bar.locked) } }
+        onInkChanged: if (visible) requestPaint()
+        onAccentChanged: if (visible) requestPaint()
         onVisibleChanged: if(visible) requestPaint()
-        onPercentChanged: if(visible) requestPaint()
+        onPercentChanged: if(visible && !disc.radial) requestPaint()
         onAngleChanged: if(visible) requestPaint()
         onLevelsChanged: if(visible && disc.radial) requestPaint()
         onPaint: {
@@ -85,7 +86,10 @@ Item {
             Icon { anchors.centerIn: parent; text: "music_note"; color: theme.bg; font.pixelSize: parent.width*.54 }
         }
         Image {
-            anchors.fill: parent; source: disc.song.cover || ""
+            anchors.fill: parent
+            // Keep the shared cache for the active cover, but release this
+            // instance's image when its tab/window is not displayed.
+            source: disc.visible && (panel.visible || bar.locked) ? (disc.song.cover || "") : ""
             asynchronous: true; smooth: true
             opacity: status===Image.Ready ? 1 : 0
             Behavior on opacity { Motion { kind: Motion.Effect } }

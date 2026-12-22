@@ -7,6 +7,7 @@
 #include <QVariantMap>
 #include <QImage>
 #include <QBuffer>
+#include <QImageReader>
 #include <QPainter>
 #include <QPainterPath>
 
@@ -70,7 +71,7 @@ QVariantMap readTrack(const QString &command, const QVariantMap &previous, const
         result["position"] = int((line.Position()-line.StartTime()).count()/10000000);
         result["duration"] = int((line.EndTime()-line.StartTime()).count()/10000000);
         if (previous["title"] == result["title"] && previous["artist"] == result["artist"] &&
-            previous["sessionId"] == result["sessionId"]) {
+            previous["sessionId"] == result["sessionId"] && previous["album"] == result["album"]) {
             result["cover"] = previous.value("cover");
         } else if (auto thumbnail = details.Thumbnail()) {
             try {
@@ -83,7 +84,21 @@ QVariantMap readTrack(const QString &command, const QVariantMap &previous, const
                     QByteArray bytes(int(length),Qt::Uninitialized);
                     auto ptr = reinterpret_cast<uint8_t *>(bytes.data());
                     reader.ReadBytes(winrt::array_view<uint8_t>(ptr, ptr+length));
-                    auto image = QImage::fromData(bytes);
+                    QBuffer input(&bytes);
+                    input.open(QIODevice::ReadOnly);
+                    QImageReader decoder(&input);
+                    const QSize dimensions = decoder.size();
+                    const int sourceSide = qMin(dimensions.width(), dimensions.height());
+                    // The existing 360 px disc cannot benefit from a full-size
+                    // multi-megapixel thumbnail. Crop/scale during decode where
+                    // supported; QImageReader also handles plugin fallbacks.
+                    if (sourceSide > 720) {
+                        decoder.setClipRect(QRect((dimensions.width()-sourceSide)/2,
+                                                  (dimensions.height()-sourceSide)/2,
+                                                  sourceSide, sourceSide));
+                        decoder.setScaledSize(QSize(720, 720));
+                    }
+                    const QImage image = decoder.read();
                     if (!image.isNull()) {
                         QByteArray jpg;
                         QBuffer buffer(&jpg);
