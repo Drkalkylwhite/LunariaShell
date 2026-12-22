@@ -99,6 +99,10 @@ int main(int argc, char **argv) {
     if (preview || smoke) {
         auto panel = bar->findChild<QQuickWindow *>("panel");
         if (!panel) return 6;
+        if (smoke) {
+            const auto clock = bar->findChild<QQuickWindow *>("desktopClock");
+            if (!clock || clock->transientParent() || panel->transientParent()) return 26;
+        }
         auto work = app.primaryScreen()->availableGeometry();
         qInfo() << "Bar" << bar->geometry() << "work area" << work
                 << "shortcuts" << desktop.search("").size();
@@ -181,13 +185,25 @@ int main(int argc, char **argv) {
                             if (!panel->property("hoveredOpen").toBool()) return app.exit(20);
                             qInfo() << "Hover" << edge.name << panel->geometry();
                             break;
-                        case 1:
+                        case 1: {
                             // Reproduce leaving the trigger, crossing the panel and moving away.
                             emit desktop.pointerSample(ticks < 5 ? panel->geometry().center() : outside, false);
                             if (!opened) return app.exit(23);
-                            if (ticks < 16) return;
+                            if (ticks < 30) return;
+                            // Wait beyond the desktop clock's 2.5 s Z-order refresh.
+                            // A visible window behind another app cannot receive clicks.
+                            const HWND drawer = reinterpret_cast<HWND>(panel->winId());
+                            RECT bounds{};
+                            GetWindowRect(drawer, &bounds);
+                            const POINT point{(bounds.left + bounds.right)/2, (bounds.top + bounds.bottom)/2};
+                            if (!(GetWindowLongPtrW(drawer, GWL_EXSTYLE) & WS_EX_TOPMOST) ||
+                                WindowFromPoint(point) != drawer) {
+                                qWarning() << "Drawer obscured" << edge.name;
+                                return app.exit(27);
+                            }
                             emit desktop.pointerSample(outside, true);
                             break;
+                        }
                         case 2:
                             emit desktop.pointerSample(outside, false);
                             if (panel->isVisible()) return;

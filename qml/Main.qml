@@ -299,6 +299,8 @@ Window {
 
     Window {
         id: panel
+        // Keep drawers independent of the appbar's native fullscreen Z-order changes.
+        transientParent: null
         // Track the actual visible page, including transient overlaps during tests.
         readonly property int visiblePages: [hub, controls, sessionMenu, utilitiesView, dockView, launcher, audioView,
                                              windowsView, notificationView, trayView].filter(item=>item.visible).length

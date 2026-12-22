@@ -3,6 +3,9 @@ import QtQuick.Window
 
 Window {
     id: clockWin
+    // An owned HWND sent to HWND_BOTTOM also demotes its owner and sibling tools.
+    transientParent: null
+    objectName: "desktopClock"
     readonly property var ru: Qt.locale("ru_RU")
     visible: !systemBridge.preview && !bar.fullscreen && !bar.locked && !!services.state.desktopClock
     color: "transparent"

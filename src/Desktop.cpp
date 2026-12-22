@@ -522,8 +522,10 @@ void Desktop::setBrightness(int value) {
 void Desktop::sendToBottom(QQuickWindow *window) const {
     if (!window) return;
     if (auto hwnd = reinterpret_cast<HWND>(window->winId())) {
+        // Never lower an owned tool window together with the whole shell.
+        if (GetWindow(hwnd, GW_OWNER)) return;
         SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOSENDCHANGING);
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
     }
 }
 
