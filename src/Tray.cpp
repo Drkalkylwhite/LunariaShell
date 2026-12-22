@@ -1,6 +1,12 @@
 #include "Tray.h"
 #include <QImage>
 #include <QBuffer>
+#include <QFile>
+#include <QSaveFile>
+#include <QJsonDocument>
+#include <QDateTime>
+#include <QDir>
+#include <QStandardPaths>
 #include <QtConcurrentRun>
 #include <windows.h>
 #include <ole2.h>
@@ -149,14 +155,16 @@ struct TrayAccess {
     }
 };
 
-QVariantList enumerate(bool expand, QVariantMap target, bool context) {
+QVariantMap enumerate(bool expand, QVariantMap target, bool context, bool interactive) {
     const HRESULT hr=CoInitializeEx(nullptr,COINIT_MULTITHREADED);
     struct Guard { HRESULT hr; ~Guard(){if (SUCCEEDED(hr)) CoUninitialize();} } guard{hr};
     ComPtr<IUIAutomation> uia;
     if (FAILED(CoCreateInstance(CLSID_CUIAutomation,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&uia)))) return {};
     const HWND task=FindWindowW(L"Shell_TrayWnd",nullptr);
     if (!task) { qWarning("Shell_TrayWnd not found on current desktop"); return {}; }
-    TrayAccess access(task);
+    // Never reveal Explorer from a normal Lunaria tray open. The supported UIA
+    // tree may be empty when Explorer is hidden, in which case retain cache.
+    TrayAccess access(interactive ? task : nullptr);
     auto visible=buttons(uia.Get(),task);
     Element chevron;
     for (auto &item : visible) {
@@ -169,7 +177,7 @@ QVariantList enumerate(bool expand, QVariantMap target, bool context) {
     }
     HWND flyout=overflowWindow();
     bool opened=false;
-    if (expand && !flyout && chevron && invoke(chevron.Get())) {
+    if (interactive && expand && !flyout && chevron && invoke(chevron.Get())) {
         for(int i=0;i<20 && !flyout;i++){Sleep(35); flyout=overflowWindow();}
         opened=flyout!=nullptr;
         if (opened) Sleep(230);
@@ -191,7 +199,8 @@ QVariantList enumerate(bool expand, QVariantMap target, bool context) {
             const auto key=id+"/"+identity+"/"+QString::number(occurrences[identity]++);
             if (!target.isEmpty()) {
                 if (key!=target["key"].toString()) continue;
-                if (context ? menu(button.Get(),host) : invoke(button.Get())) return {true};
+                if (context ? menu(button.Get(),host) : invoke(button.Get()))
+                    return {{"success",true}};
                 break;
             }
             result << QVariantMap{{"key",key},{"title",name},{"hidden",hidden},
@@ -199,32 +208,89 @@ QVariantList enumerate(bool expand, QVariantMap target, bool context) {
         }
     }
     if (opened && overflowWindow()==flyout) invoke(chevron.Get());
+    if (!target.isEmpty()) return {};
+    const bool visibleKnown = !visible.isEmpty();
+    const bool hiddenKnown = expand && ((visibleKnown && !chevron) || flyout!=nullptr);
+    // If chevron had a flyout but UIA could not retrieve its items, don't
+    // interpret failure as an empty list. Keep the last known hidden icons.
+    bool sawHidden=false;
+    for (const auto &row : result) sawHidden |= row.toMap()["hidden"].toBool();
+    return {{"items",result}, {"visibleKnown",visibleKnown},
+            {"hiddenKnown",hiddenKnown && (!flyout || sawHidden)}};
+}
+
+// Local snapshot only: keep the actual last successful icon list across an
+// app restart. Never treat a cached list as a live Explorer enumeration.
+QString cachePath() {
+    return QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)+"/tray-cache.json";
+}
+QVariantList loadCache() {
+    QFile f(cachePath());
+    if (!f.open(QIODevice::ReadOnly) || f.size()>512*1024) return {};
+    const auto doc=QJsonDocument::fromJson(f.readAll()).toVariant().toMap();
+    const auto timestamp=doc["timestamp"].toLongLong(), now=QDateTime::currentMSecsSinceEpoch();
+    if (timestamp<=0 || now<timestamp || now-timestamp>7LL*24*60*60*1000) return {};
+    QVariantList result;
+    for(const auto &row:doc["items"].toList()) {
+        const auto m=row.toMap();
+        if (result.size()>=128) break;
+        if (m["key"].toString().isEmpty() || m["title"].toString().isEmpty()) continue;
+        result << m;
+    }
     return result;
+}
+void saveCache(const QVariantList &items) {
+    const auto bytes=QJsonDocument::fromVariant(QVariantMap{
+        {"timestamp",QDateTime::currentMSecsSinceEpoch()},{"items",items.mid(0,128)}}).toJson(QJsonDocument::Compact);
+    if(bytes.size()>512*1024) return;
+    QDir().mkpath(QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation));
+    QSaveFile f(cachePath());
+    if(f.open(QIODevice::WriteOnly) && f.write(bytes)==bytes.size()) f.commit();
 }
 }
 
 Tray::Tray(bool preview) : demo(preview) {
     connect(&job,&QFutureWatcher<QVariantList>::finished,this,[this] {
         busy=false;
-        if (!action) items=job.result();
+        const auto result=job.result();
+        if (!action) {
+            const bool visibleKnown=result.value("visibleKnown").toBool();
+            const bool hiddenKnown=result.value("hiddenKnown").toBool();
+            // Store only the latest successfully enumerated group. Reading a
+            // hidden or not-yet-created native window is not proof of no icons.
+            const auto fresh=result.value("items").toList();
+            QVariantList merged;
+            for (const bool hidden : {false,true}) {
+                const auto &source=(hidden ? hiddenKnown : visibleKnown) ? fresh : items;
+                for (const auto &row : source)
+                    if (row.toMap()["hidden"].toBool()==hidden) merged << row;
+            }
+            items=std::move(merged);
+            incompleteSnapshot=!(visibleKnown && hiddenKnown);
+            if (visibleKnown || hiddenKnown) saveCache(items);
+        }
         emit changed();
         if (action) {
-            if (job.result().isEmpty()) emit failed();
+            if (!result.value("success").toBool()) emit failed();
         } else emit ready();
     });
+    if (!demo) items=loadCache();
     if (demo) {
+        incompleteSnapshot=false;
         for (const auto name : {"CaelestiaWin","Сеть","Громкость","Часы"})
             items << QVariantMap{{"key",name},{"title",name},{"hidden",false},{"image",""}};
     }
 }
-void Tray::refresh(bool overflow) {
+void Tray::refresh(bool overflow) { startRefresh(overflow,false); }
+void Tray::refreshInteractive(bool overflow) { startRefresh(overflow,true); }
+void Tray::startRefresh(bool overflow, bool interactive) {
     if (demo || busy) return;
     busy=true; action=false; emit changed();
-    job.setFuture(QtConcurrent::run(enumerate,overflow,QVariantMap{},false));
+    job.setFuture(QtConcurrent::run(enumerate,overflow,QVariantMap{},false,interactive));
 }
 void Tray::activate(int index, bool context) {
     if (demo || busy || index<0 || index>=items.size()) return;
     const auto selected=items[index].toMap();
     busy=true; action=true; emit changed();
-    job.setFuture(QtConcurrent::run(enumerate,selected["hidden"].toBool(),selected,context));
+    job.setFuture(QtConcurrent::run(enumerate,selected["hidden"].toBool(),selected,context,true));
 }

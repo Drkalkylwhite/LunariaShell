@@ -21,6 +21,7 @@
 #include <QSharedMemory>
 #include <QIcon>
 #include <QElapsedTimer>
+#include <QEventLoop>
 #include <QTimer>
 #include <psapi.h>
 #include <objbase.h>
@@ -34,7 +35,7 @@ void manageHiddenGraphics(QQuickWindow *bar) {
     for (auto *window : bar->findChildren<QQuickWindow *>()) {
         const auto name = window->objectName();
         if (name != "panel" && name != "captureOverlay" &&
-            name != "toastStack" && name != "levelPanel" && name != "lockScreen")
+            name != "toastStack" && name != "levelPanel" && name != "lockScreen" && name != "persistentDock")
             continue;
         auto *timer = new QTimer(window);
         timer->setSingleShot(true);
@@ -92,16 +93,19 @@ int main(int argc, char **argv) {
     const bool workspaceTest = args.contains("--workspace-transition-test");
     const bool workspaceLiveTest = args.contains("--workspace-transition-live-test");
     const bool workspaceNativeTest = args.contains("--workspace-native-switch-test");
+    const bool mediaEventTest = args.contains("--media-event-test");
+    const bool dockToggleTest = args.contains("--dock-toggle-test");
+    const bool quietTrayTest = args.contains("--tray-quiet-test");
     const bool workspaceWheelTest = args.contains("--workspace-wheel-test");
     const bool graphicsTest = args.contains("--graphics-memory-test");
     const bool retainGraphics = graphicsTest && args.contains("--retain-hidden-graphics");
-    const bool preview = args.contains("--preview") || graphicsTest || workspaceTest || workspaceLiveTest || workspaceWheelTest || workspaceNativeTest;
+    const bool preview = args.contains("--preview") || graphicsTest || workspaceTest || workspaceLiveTest || workspaceWheelTest || workspaceNativeTest || dockToggleTest;
     const bool smoke = args.contains("--smoke");
     QSharedMemory instance("CaelestiaWin-v1");
-    if (!preview && !args.contains("--package-assets") && !args.contains("--radio-test") && !args.contains("--layout-test") && !args.contains("--tray-test") && !args.contains("--winkeys-test") && !instance.create(1)) return 2;
+    if (!preview && !args.contains("--package-assets") && !args.contains("--radio-test") && !args.contains("--layout-test") && !args.contains("--tray-test") && !quietTrayTest && !mediaEventTest && !args.contains("--winkeys-test") && !instance.create(1)) return 2;
     const auto folder = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     QDir().mkpath(folder);
-    static QFile log((workspaceTest || workspaceLiveTest || workspaceWheelTest || workspaceNativeTest) ? QDir::current().filePath("workspace-transition-test.log") : graphicsTest ? QDir::current().filePath("graphics-memory-test.log") : folder + "/shell.log");
+    static QFile log((workspaceTest || workspaceLiveTest || workspaceWheelTest || workspaceNativeTest) ? QDir::current().filePath("workspace-transition-test.log") : mediaEventTest ? QDir::current().filePath("media-event-test.log") : graphicsTest ? QDir::current().filePath("graphics-memory-test.log") : folder + "/shell.log");
     if (log.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
         qInstallMessageHandler([](QtMsgType, const QMessageLogContext &, const QString &msg) {
             log.write(msg.toUtf8() + '\n');
@@ -126,6 +130,7 @@ int main(int argc, char **argv) {
         }
         return 0;
     }
+    if (mediaEventTest) return Services::liveMediaTest();
     if (workspaceNativeTest) return Services::nativeWorkspaceSwitchTest();
     if (workspaceLiveTest) return Services::liveWorkspaceTest();
     if (workspaceTest) {
@@ -157,7 +162,17 @@ int main(int argc, char **argv) {
     Radios radios(preview || smoke);
     Tray tray(preview);
     Inbox inbox(preview || smoke);
-    if (args.contains("--tray-test")) {
+    if (args.contains("--tray-test") || quietTrayTest) {
+        auto nativeVisible=[] {
+            for(const auto *cls:{L"Shell_TrayWnd",L"TopLevelWindowForOverflowXamlIsland",L"NotifyIconOverflowWindow"})
+                if(auto hwnd=FindWindowW(cls,nullptr); hwnd && IsWindowVisible(hwnd)) return true;
+            return false;
+        };
+        const bool initiallyVisible=nativeVisible();
+        bool revealed=false;
+        QTimer sampler;
+        QObject::connect(&sampler,&QTimer::timeout,&app,[&]{if(nativeVisible() && !initiallyVisible) revealed=true;});
+        if(quietTrayTest) sampler.start(10);
         QObject::connect(&tray,&Tray::ready,&app,[&]{
             const auto items=tray.property("items").toList();
             int hidden=0,images=0;
@@ -166,10 +181,14 @@ int main(int argc, char **argv) {
                 images+=!entry.toMap()["image"].toString().isEmpty();
             }
             qInfo() << "Tray count" << items.size() << "hidden" << hidden << "icons" << images;
-            app.exit(items.isEmpty() ? 14 : 0);
+            if(quietTrayTest) {
+                const bool ok=!revealed && (initiallyVisible || !nativeVisible());
+                qInfo()<<"Tray quiet no native reveal"<<ok<<"cache incomplete"<<tray.incomplete();
+                app.exit(ok && !items.isEmpty() ? 0 : 14);
+            } else app.exit(items.isEmpty() ? 14 : 0);
         });
-        QTimer::singleShot(0,&tray,[&]{tray.refresh(true);});
-        QTimer::singleShot(10000,&app,[&]{app.exit(15);});
+        QTimer::singleShot(0,&tray,[&]{if(quietTrayTest) tray.refresh(true);else tray.refreshInteractive(true);});
+        QTimer::singleShot(15000,&app,[&]{app.exit(15);});
         return app.exec();
     }
     if (args.contains("--winkeys-test")) {
@@ -222,6 +241,25 @@ int main(int argc, char **argv) {
     engine.load(QUrl("qrc:/qml/Main.qml"));
     auto bar = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
     if (!bar) return 4;
+    if (dockToggleTest) {
+        auto *dock=bar->findChild<QQuickWindow *>("persistentDock");
+        auto *drawer=bar->findChild<QQuickWindow *>("panel");
+        if(!dock || !drawer || dock->isVisible()) return 58;
+        auto pump=[](int ms){QEventLoop loop;QTimer::singleShot(ms,&loop,&QEventLoop::quit);loop.exec();};
+        emit desktop.toggle("dock-toggle"); pump(450);
+        if(!dock->isVisible() || !bar->property("dockPinned").toBool()) return 59;
+        emit desktop.pointerSample(QPoint(250,220),true);
+        emit desktop.pointerSample(QPoint(250,220),false);pump(80);
+        if(!dock->isVisible()) return 60;
+        emit desktop.toggle("apps");pump(450);
+        if(!drawer->isVisible() || drawer->property("page").toString()!="apps" || !dock->isVisible()) return 61;
+        drawer->hide();pump(100);
+        if(!dock->isVisible()) return 62;
+        emit desktop.toggle("dock-toggle");pump(450);
+        const bool ok=!dock->isVisible() && !bar->property("dockPinned").toBool() && qmlWarnings==0;
+        qInfo()<<"Persistent dock toggle test"<<ok;
+        return ok ? 0 : 63;
+    }
     if (workspaceWheelTest) {
         QQuickItem *indicator = nullptr;
         for (auto *item : bar->findChildren<QQuickItem *>("workspaceIndicator"))

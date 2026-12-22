@@ -204,9 +204,9 @@ Item {
                 Rectangle {
                     width: parent.width; height: 10; color: theme.hover; radius: 5
                     Rectangle {
-                        width: hub.track.duration > 0 ? Math.max(0,Math.min(1,hub.track.position/hub.track.duration))*parent.width : 0
+                        width: hub.track.duration > 0 ? Math.max(0,Math.min(1,services.mediaPosition/hub.track.duration))*parent.width : 0
                         height: 10; radius: 5; color: theme.primary
-                        Behavior on width { Motion { kind: Motion.Standard } }
+                        Behavior on width { NumberAnimation { duration: services.state.motion && !services.state.gameMode && hub.track.playing ? 200 : 0 } }
                     }
                     MouseArea {
                         anchors.fill: parent
@@ -218,10 +218,10 @@ Item {
                 Item {
                     width: parent.width; height: 18
                     function clock(seconds) {
-                        const t=Math.max(0, seconds||0)
+                        const t=Math.floor(Math.max(0, seconds||0))
                         return Math.floor(t/60)+":"+String(t%60).padStart(2,"0")
                     }
-                    Label { text: parent.clock(hub.track.position); color: theme.dim; font.pixelSize: 13 }
+                    Label { text: parent.clock(services.mediaPosition); color: theme.dim; font.pixelSize: 13 }
                     Label { anchors.right: parent.right; text: parent.clock(hub.track.duration); color: theme.dim; font.pixelSize: 13 }
                 }
             }
@@ -244,7 +244,7 @@ Item {
                     readonly property var lines: services.lyrics.lines || []
                     readonly property int activeLine: {
                         if (!services.lyrics.synced || !lines.length) return -1
-                        const pos = hub.track.position || 0
+                        const pos = services.mediaPosition || 0
                         let idx = 0
                         for (let i = 0; i < lines.length; ++i)
                             if (lines[i].time <= pos) idx = i

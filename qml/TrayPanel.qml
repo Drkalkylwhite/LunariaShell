@@ -6,10 +6,10 @@ Item {
         x: 18; y: 16; spacing: 10
         Label { width: 236; height: 40; font.pixelSize: 22; text: "Системный трей" }
         Action { glyph: "sort_by_alpha"; chosen: !!services.state.traySort; hint: "По алфавиту"; onClicked: services.option("traySort", !services.state.traySort) }
-        Action { glyph: "refresh"; base: theme.card; hint: "Обновить"; onClicked: bar.openTray() }
+        Action { glyph: "refresh"; base: theme.card; hint: "Обновить без показа Windows"; onClicked: trayBridge.refresh(true) }
         Action { glyph: "settings"; base: theme.card; hint: "Панель задач"; onClicked: { panel.hide(); systemBridge.settings("taskbar") } }
     }
-    Label { x: 18; y: 65; color: theme.dim; font.pixelSize: 13; text: "Булавка закрепляет значок, стрелки меняют порядок" }
+    Label { x: 18; y: 65; width: parent.width-36; color: theme.dim; font.pixelSize: 13; text: trayBridge.incomplete ? "Последний список; обновление через Windows" : "Щелчок — открыть, правый — меню"; wrapMode: Text.Wrap }
     ListView {
         id: view
         anchors.fill: parent; anchors.margins: 18; anchors.topMargin: 100; anchors.bottomMargin: 72
@@ -50,7 +50,8 @@ Item {
     }
     Action {
         anchors.horizontalCenter: parent.horizontalCenter; y: parent.height-56
-        width: 384; base: theme.card; glyph: "keyboard"; caption: "Перейти к значкам Windows"
-        onClicked: { panel.hide(); services.shortcut("tray") }
+        width: 384; base: theme.card; glyph: "refresh"; caption: "Обновить список из Windows"
+        hint: "При явном обновлении Windows может показать системный трей"
+        onClicked: trayBridge.refreshInteractive(true)
     }
 }

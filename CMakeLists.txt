@@ -6,7 +6,7 @@ qt_standard_project_setup(REQUIRES 6.8)
 add_executable(CaelestiaOnly WIN32 src/NoTaskbar.cpp)
 target_link_libraries(CaelestiaOnly PRIVATE user32 shell32)
 set_property(TARGET CaelestiaOnly PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-qt_add_executable(CaelestiaWin WIN32 src/main.cpp src/Radios.h src/Radios.cpp src/Desktop.cpp src/Desktop.h src/Services.h src/Services.cpp src/WorkspaceTransition.h src/WorkspaceTransition.cpp src/Media.cpp
+qt_add_executable(CaelestiaWin WIN32 src/main.cpp src/Radios.h src/Radios.cpp src/Desktop.cpp src/Desktop.h src/Services.h src/MediaTimeline.h src/Services.cpp src/WorkspaceTransition.h src/WorkspaceTransition.cpp src/Media.cpp
     src/Telemetry.cpp src/Telemetry.h src/Spectrum.cpp src/Spectrum.h src/Capture.cpp src/Capture.h
     src/Taskbar.cpp src/Taskbar.h src/Tray.cpp src/Tray.h src/Inbox.cpp src/Inbox.h src/Tiling.cpp src/Tiling.h src/WinKeys.cpp src/WinKeys.h src/AppPaths.h
     vendor/material/cpp/utils/utils.cc vendor/material/cpp/cam/cam.cc

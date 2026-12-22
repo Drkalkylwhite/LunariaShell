@@ -62,7 +62,8 @@ Window {
     property var notificationCollapsed: ({})
     property int windowTabMode: 0
     property int serial: 0
-    property bool awaitTray: false
+    readonly property string dockScreenKey: bar.screen.name || ("screen:"+bar.screen.virtualX+":"+bar.screen.virtualY)
+    readonly property bool dockPinned: services.pinnedDockScreen === dockScreenKey
     readonly property var pinnedKeys: services.state.pins || []
     readonly property var pinned: pinnedKeys.map(k=>trayBridge.items.findIndex(i=>i.key===k)).filter(i=>i>=0)
     function shortcutName(index) {
@@ -87,17 +88,19 @@ Window {
         }
     }
     function openTray() {
-        if (trayBridge.busy) return
-        if (systemBridge.preview) { showPage("tray"); return }
-        panel.hide()
-        awaitTray = true
-        trayBridge.refresh(true)
+        const closingTray=panel.visible && panel.page==="tray"
+        showPage("tray")
+        if (!closingTray && !systemBridge.preview && !trayBridge.busy)
+            trayBridge.refresh(true)
+    }
+    function togglePersistentDock() {
+        if (locked) return
+        if (panel.visible && panel.page==="dock") panel.hide()
+        edges.consumed="dock"
+        services.togglePinnedDock(dockScreenKey)
     }
     Connections {
         target: trayBridge
-        function onReady() {
-            if (bar.awaitTray) { bar.awaitTray=false; bar.showPage("tray") }
-        }
         function onFailed() { bar.addEvent("Значок изменился. Обновите список трея") }
     }
     Connections {
@@ -132,7 +135,7 @@ Window {
     Timer { interval: 1000; repeat: true; running: true; onTriggered: bar.now = new Date() }
 
     function showPage(name) {
-        if (locked) return
+        if (locked || (name==="dock" && dockPinned)) return
         const pages=["settings","wifi","bluetooth","keys","monitors","system"]
         const section = pages.indexOf(name)
         if (section >= 0) {
@@ -151,7 +154,6 @@ Window {
         const promote = panel.visible && panel.hoveredOpen && panel.page === name && !closing.running
         closing.stop()
         panel.hoveredOpen = false
-        awaitTray = false
         if (promote) {
             systemBridge.focusPanel(panel)
             panel.requestActivate()
@@ -177,9 +179,8 @@ Window {
         }
     }
     function openByHover(name) {
-        if (locked || services.state.gameMode || closing.running || (panel.visible && (!panel.hoveredOpen || panel.page === name))) return
+        if (locked || services.state.gameMode || (name==="dock" && dockPinned) || closing.running || (panel.visible && (!panel.hoveredOpen || panel.page === name))) return
         if (panel.visible) panel.hide()
-        awaitTray = false
         panel.hoveredOpen = true
         if (name === "session" && sessionLoader.item) sessionLoader.item.pending = ""
         body.progress = 0
@@ -192,8 +193,9 @@ Window {
         target: systemBridge
         function onNotice(text) { bar.addEvent(text) }
         function onToggle(page) {
-            if (page==="capture" ? !bar.secondary : systemBridge.preview || systemBridge.ownsPointer(bar))
-                bar.showPage(page)
+            if (!(page==="capture" ? !bar.secondary : systemBridge.preview || systemBridge.ownsPointer(bar))) return
+            if (page==="dock-toggle") bar.togglePersistentDock()
+            else bar.showPage(page)
         }
         function onFullscreen(handle,active) {
             if (handle===systemBridge.windowId(bar)) {
@@ -276,8 +278,6 @@ Window {
             id: lower
             anchors { bottom: parent.bottom; bottomMargin: 10; horizontalCenter: parent.horizontalCenter }
             spacing: bar.height > 620 ? 10 : 2
-            Action { glyph: "dock_to_bottom"; hint: "Dock" + bar.shortcutName(4); visible: bar.height > 636 && services.state.dock; onClicked: bar.showPage("dock") }
-            Action { glyph: "music_note"; visible: bar.height > 670; hint: "Музыка"; ink: theme.secondary; onClicked: bar.showPage("music") }
             Rectangle {
                 visible: height > 0
                 width: 38; radius: 19; color: theme.card; clip: true
@@ -423,6 +423,37 @@ Window {
         }
     }
 
+    // Win toggles a separate dock window. It does not participate in the
+    // transient drawer's outside-click/escape/hover dismissal rules.
+    Window {
+        id: persistentDock
+        objectName: "persistentDock"
+        transientParent: null
+        screen: bar.screen
+        property real progress: bar.dockPinned ? 1 : 0
+        Behavior on progress { Motion { kind: Motion.Standard; factor: 0.78 } }
+        visible: (bar.dockPinned || progress>0) && !bar.locked && !services.state.gameMode
+        flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
+        color: "transparent"
+        width: Math.min(panel.availW, Math.min(bar.screen.width-100, 202+Math.min(10,systemBridge.windows.length)*54)+40)
+        height: 84
+        x: edges.widthLeft + Math.round((panel.availW-width)/2)
+        y: edges.topBound+panel.availH-height+Math.round((1-progress)*height)
+        Rectangle {
+            id: persistentBody
+            width: parent.width-40; height: parent.height
+            anchors.horizontalCenter: parent.horizontalCenter
+            color: theme.bg; radius: 28
+            opacity: Math.min(1,persistentDock.progress*1.35)
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 32; color: theme.bg }
+            Loader {
+                anchors.fill: parent
+                active: persistentDock.visible
+                sourceComponent: Dock { persistent: true }
+            }
+        }
+    }
+
     Window {
         id: panel
         transientParent: null
@@ -474,7 +505,7 @@ Window {
         height: preferences ? Math.min(availH-18,Math.max(520,Math.round(availH*0.70))) : topSheet ? topMaxHeight : Math.min(availH, page==="session" ? sessionLoader.item?.pending ? 208 : 620 : page === "utilities" ? (utilitiesLoader.item?.panelHeight ?? 468) : rightSide ? availH : page==="tray" ? 540 : page === "dock" ? 84 : page === "style" ? 629 : page === "controls" ? 566 : page === "apps" ? (launcherLoader.item?.panelHeight ?? 528) : page === "windows" ? 590 : (audioLoader.item?.panelHeight ?? 180))
         Behavior on height { enabled: (panel.page==="apps" || panel.page==="audio") && panel.ready && panel.visible; Motion {} }
         x: rightSide ? edges.widthRight - width : centered ? edges.widthLeft + Math.round((availW - width) / 2) : (bar.barPos === "right" ? edges.widthRight - width : edges.widthLeft)
-        y: edges.topBound + (page==="notifications" || topSheet ? 0 : preferences || page === "windows" || page==="session" ? Math.round((availH-height)/2) : availH-height)
+        y: edges.topBound + (page==="notifications" || topSheet ? 0 : preferences || page === "windows" || page==="session" ? Math.round((availH-height)/2) : Math.max(0,availH-height-(bar.dockPinned && page==="apps" ? persistentDock.height : 0)))
         readonly property rect captureRect: topSheet
             ? Qt.rect(Math.max(0, Math.floor(body.x - 20)), 0, Math.min(width, Math.ceil(body.width + 40)), Math.min(height, Math.ceil(body.height)))
             : Qt.rect(0, 0, width, height)

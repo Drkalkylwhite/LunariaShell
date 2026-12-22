@@ -11,7 +11,7 @@
 
 namespace winkeys {
 const RuleDef kDefs[kRules] = {
-    {"launcher", "Лаунчер и поиск Lunaria (вместо «Пуск»)", "apps", 0},
+    {"launcher", "Нижняя панель приложений Lunaria", "dock-toggle", 0},
     {"search", "Поиск Lunaria", "apps", 'S'},
     {"overview", "Обзор окон и рабочих столов", "windows", VK_TAB},
     {"quick", "Быстрые настройки", "controls", 'A'},
@@ -683,7 +683,7 @@ int WinKeys::liveTest() {
             seen.clear();
             send(VK_LWIN, true); send(VK_LWIN, false);
             pump(120);
-            if (pages != QStringList{"apps"} || !maskBeforeWinUp()) result = 7;
+            if (pages != QStringList{"dock-toggle"} || !maskBeforeWinUp()) result = 7;
         }
         pages.clear();
         if (!result) {                                  // unassigned combination must pass through

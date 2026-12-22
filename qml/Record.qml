@@ -5,7 +5,7 @@ Item {
     property bool radial: false
     property var samples: []
     readonly property var song: services.media
-    readonly property real progress: song.duration > 0 ? Math.min(1, Math.max(0, song.position / song.duration)) : 0
+    readonly property real progress: song.duration > 0 ? Math.min(1, Math.max(0, services.mediaPosition / song.duration)) : 0
     readonly property bool moving: (panel.visible || bar.locked) && visible && !!song.playing && services.state.motion && !services.state.gameMode
     property real phase: 0
     property real spin: 0

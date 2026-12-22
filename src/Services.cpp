@@ -31,7 +31,9 @@
 #include <array>
 #include <cmath>
 
-QVariantMap readTrack(const QString &,const QVariantMap &,const QString &);
+std::shared_ptr<MediaMonitor> createMediaMonitor();
+bool consumeMediaEvent(const std::shared_ptr<MediaMonitor> &);
+QVariantMap readTrack(const QString &,const QVariantMap &,const QString &,const std::shared_ptr<MediaMonitor> &);
 
 namespace {
 struct KeyStep { WORD vk; bool up; };
@@ -420,17 +422,31 @@ Services::Services(bool preview)
             }}
         };
     }
+    mediaClock.start();
+    timeline.sync({},media,0,QDateTime::currentMSecsSinceEpoch());
+    connect(&mediaTicks,&QTimer::timeout,this,[this] {
+        emit mediaPositionChanged();
+        if (!timeline.advancing(mediaClock.elapsed())) mediaTicks.stop();
+    });
+    if (!demo) mediaMonitor=createMediaMonitor();
     connect(&track,&QFutureWatcher<QVariantMap>::finished,this,[this] {
         auto latest = track.result();
-        if (latest != media) {
-            const auto newTitle = latest.value("title").toString();
-            if (mediaInitialized && !newTitle.isEmpty() && newTitle != media.value("title").toString())
-                emit notice("Музыка · " + newTitle);
+        // Keep the last valid metadata on transient WinRT errors. A genuinely
+        // closed media session returns an empty map and clears the card.
+        if (!latest.contains("error") && latest != media) {
+            syncMediaTimeline(latest);
+            latest.remove("confirmedSeek");
             media = latest;
             emit mediaChanged();
+            emit mediaPositionChanged();
         }
-        mediaInitialized = true;
+        mediaBusy=false;
+        if (std::exchange(mediaPending,false) || consumeMediaEvent(mediaMonitor)) play({});
     });
+    connect(&mediaEvents,&QTimer::timeout,this,[this] {
+        if (consumeMediaEvent(mediaMonitor)) play({});
+    });
+    if (!demo) mediaEvents.start(100);
     connect(&meter,&QTimer::timeout,this,[this] {
         const auto nextBands = fft.bands();
         if (nextBands != specBands) {
@@ -456,6 +472,20 @@ Services::Services(bool preview)
         forecastTimer.start(1800000);
         if (!state["city"].toString().isEmpty()) forecast(state["city"].toString());
     }
+}
+
+Services::~Services() {
+    mediaEvents.stop();
+    mediaTicks.stop();
+    if (mediaBusy) track.waitForFinished();
+}
+
+void Services::syncMediaTimeline(const QVariantMap &next) {
+    const auto now=mediaClock.elapsed();
+    timeline.sync(media,next,now,QDateTime::currentMSecsSinceEpoch());
+    if (!demo && timeline.advancing(now)) {
+        if (!mediaTicks.isActive()) mediaTicks.start(200);
+    } else mediaTicks.stop();
 }
 
 void Services::pollDesktops() {
@@ -487,7 +517,7 @@ void Services::update() {
             : QString();
         palette();
     }
-    if (!demo && !track.isRunning()) play({});
+    if (!demo && !mediaBusy) play({});
 }
 
 void Services::palette() {
@@ -949,6 +979,37 @@ int Services::liveWorkspaceTest() {
 }
 
 bool Services::test() {
+    {
+        MediaTimeline timeline;
+        QVariantMap sample{{"sessionId","test"},{"title","A"},{"position",10.0},
+                           {"duration",120.0},{"playing",true},{"timelineStamp",100000}};
+        auto same=[](double a,double b){return std::abs(a-b)<0.001;};
+        timeline.sync({},sample,0,100000);
+        // No new position data for twenty seconds; repeated reads must not rewind.
+        for(int i=1;i<=20;++i) {
+            timeline.sync(sample,sample,i*1000,100000+i*1000);
+            if(!same(timeline.position(i*1000),10+i)) return false;
+        }
+        auto paused=sample; paused["playing"]=false;
+        timeline.sync(sample,paused,20000,120000);
+        if(!same(timeline.position(25000),30)) return false;
+        timeline.sync(paused,sample,25000,125000);
+        if(!same(timeline.position(26000),31)) return false;
+        auto seek=sample; seek["position"]=5.0; seek["timelineStamp"]=126000;
+        timeline.sync(sample,seek,26000,126000);
+        if(!same(timeline.position(27000),6)) return false;
+        auto faster=seek; faster["playbackRate"]=2.;
+        timeline.sync(seek,faster,27000,127000);
+        if(!same(timeline.position(28000),8)) return false;
+        auto next=faster; next["title"]="B";
+        timeline.sync(faster,next,28000,128000);
+        if(!same(timeline.position(28000),0) || !same(timeline.position(29000),2)) return false;
+        if(!same(timeline.position(200000),120)) return false;
+        timeline.sync(next,{},200000,300000);
+        if(!same(timeline.position(200000),0)) return false;
+        qInfo()<<"Media timeline regression: stale snapshots, pause/resume, seek, speed, track change and end passed";
+    }
+
     if (relativeWorkspace(3,1,-1,-1,0) != -1 ||
         relativeWorkspace(3,0,-1,-1,-1) != 0 ||
         relativeWorkspace(3,2,-1,-1,1) != 2 ||
@@ -985,17 +1046,23 @@ void Services::shortcut(QString name) {
 
 void Services::play(QString command) {
     if (demo) return;
-    if (track.isRunning()) {
+    if (mediaBusy) {
         if (!command.isEmpty()) QTimer::singleShot(150,this,[this,command]{ play(command); });
+        else mediaPending=true;
         return;
     }
-    track.setFuture(QtConcurrent::run(readTrack,command,media,activePlayerId));
+    mediaBusy=true;
+    track.setFuture(QtConcurrent::run(readTrack,command,media,activePlayerId,mediaMonitor));
 }
 
 void Services::seekMedia(double seconds) {
     if (demo) {
-        media["position"] = qBound(0, qRound(seconds), qMax(1, media.value("duration").toInt()));
+        auto next=media;
+        next["position"] = qBound(0, qRound(seconds), qMax(1, media.value("duration").toInt()));
+        syncMediaTimeline(next);
+        media=next;
         emit mediaChanged();
+        emit mediaPositionChanged();
         return;
     }
     play("seek:" + QString::number(qMax(0.0, seconds), 'f', 1));

@@ -1,10 +1,12 @@
 import QtQuick
 
 Item {
+    property bool persistent: false
+    function closeTransient() { if (!persistent) panel.hide() }
     Row {
         anchors.centerIn: parent; spacing: 6
         Action { width: 48; height: 48; glyph: "apps"; base: theme.card; hint: "Приложения"; onClicked: bar.showPage("apps") }
-        Action { width: 48; height: 48; glyph: "folder"; ink: theme.tertiary; base: theme.card; hint: "Проводник"; onClicked: { panel.hide(); services.shortcut("explorer") } }
+        Action { width: 48; height: 48; glyph: "folder"; ink: theme.tertiary; base: theme.card; hint: "Проводник"; onClicked: { closeTransient(); services.shortcut("explorer") } }
         Repeater {
             model: systemBridge.windows.slice(0,10)
             Rectangle {
@@ -22,7 +24,7 @@ Item {
                 }
                 MouseArea {
                     id: hit; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                    onClicked: { panel.hide(); systemBridge.activate(index) }
+                    onClicked: { closeTransient(); systemBridge.activate(index) }
                 }
             }
         }

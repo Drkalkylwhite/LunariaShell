@@ -157,7 +157,7 @@ Item {
             if (Math.abs(y - h/2) <= Math.min(220, h * 0.25)) return "session"
             if (y >= h - Math.min(160, h * 0.20)) return "utilities"
         }
-        if (services.state.dock && dx <= 140 && y >= h - 6) return "dock"
+        if (services.state.dock && !bar.dockPinned && dx <= 140 && y >= h - 6) return "dock"
         return ""
     }
     Connections {
