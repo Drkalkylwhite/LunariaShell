@@ -1,4 +1,5 @@
 #include "Desktop.h"
+#include "Radios.h"
 #include "Capture.h"
 #include "Services.h"
 #include "Tray.h"
@@ -8,6 +9,8 @@
 #include <QFontDatabase>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQmlComponent>
+#include <QPointer>
 #include <QFile>
 #include <QDir>
 #include <QScreen>
@@ -23,7 +26,7 @@ int main(int argc, char **argv) {
     const bool preview = args.contains("--preview");
     const bool smoke = args.contains("--smoke");
     QSharedMemory instance("CaelestiaWin-v1");
-    if (!preview && !args.contains("--package-assets") && !args.contains("--layout-test") && !args.contains("--tray-test") && !instance.create(1)) return 2;
+    if (!preview && !args.contains("--package-assets") && !args.contains("--radio-test") && !args.contains("--layout-test") && !args.contains("--tray-test") && !instance.create(1)) return 2;
     const auto folder = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     QDir().mkpath(folder);
     static QFile log(folder + "/shell.log");
@@ -51,7 +54,22 @@ int main(int argc, char **argv) {
         }
         return 0;
     }
+    if (args.contains("--radio-test")) {
+        Radios probe(false);
+        int phase=0;
+        QObject::connect(&probe,&Radios::changed,&app,[&] {
+            if (probe.busy()) return;
+            const auto result=probe.property(phase==0 ? "wifi" : "bluetooth").toMap();
+            qInfo() << "Radio probe" << phase << result["rows"].toList().size() << result["status"].toString();
+            if (!result.contains("rows")) return app.exit(31);
+            if (++phase==2) return app.exit(0);
+            QTimer::singleShot(0,&probe,[&]{probe.request(true,{},{});});
+        });
+        QTimer::singleShot(0,&probe,[&]{probe.request(false,{},{});});
+        return app.exec();
+    }
     if (args.contains("--layout-test")) return (Tiling::test() && Desktop::test() && Services::test()) ? 0 : 13;
+    Radios radios(preview || smoke);
     Tray tray(preview);
     Inbox inbox(preview || smoke);
     if (args.contains("--tray-test")) {
@@ -82,6 +100,7 @@ int main(int argc, char **argv) {
     }
     engine.addImageProvider("windows",new Icons(desktop.shortcuts()));
     engine.addImageProvider("capture",new CaptureProvider(&capture));
+    engine.rootContext()->setContextProperty("radios",&radios);
     engine.rootContext()->setContextProperty("taskbar",&taskbar);
     engine.rootContext()->setContextProperty("services",&services);
     engine.rootContext()->setContextProperty("systemBridge", &desktop);
@@ -94,6 +113,45 @@ int main(int argc, char **argv) {
     auto bar = qobject_cast<QQuickWindow *>(engine.rootObjects().value(0));
     if (!bar) return 4;
     if (!preview && !desktop.attach(bar)) return 5;
+    QQmlComponent secondaryComponent(&engine,QUrl("qrc:/qml/Main.qml"));
+    QMap<QScreen*,QPointer<QQuickWindow>> secondary;
+    auto syncScreens=[&] {
+        auto screens=app.screens();
+        auto primary=app.primaryScreen();
+        for (auto screen:secondary.keys()) {
+            if (screens.contains(screen) && screen!=primary) continue;
+            if (auto window=secondary.take(screen)) {
+                desktop.dropBar(window);
+                window->hide();
+                window->deleteLater();
+            }
+        }
+        if (primary && bar->screen()!=primary) bar->setScreen(primary);
+        for (auto screen:screens) {
+            if (screen==primary || secondary.contains(screen)) continue;
+            auto window=qobject_cast<QQuickWindow*>(secondaryComponent.createWithInitialProperties(
+                {{"secondary",true}}));
+            if (!window) continue;
+            window->QObject::setParent(&engine);
+            window->setScreen(screen);
+            window->setPosition(screen->geometry().topLeft());
+            window->show();
+            secondary[screen]=window;
+            desktop.addBar(window);
+        }
+    };
+    if (!preview && !smoke) {
+        syncScreens();
+        QObject::connect(&app,&QGuiApplication::screenAdded,&engine,syncScreens);
+        QObject::connect(&app,&QGuiApplication::screenRemoved,&engine,syncScreens);
+        QObject::connect(&app,&QGuiApplication::primaryScreenChanged,&engine,syncScreens);
+        auto restorePins=[&] {
+            if (!services.property("state").toMap()["pins"].toStringList().isEmpty())
+                QTimer::singleShot(1500,&tray,[&]{tray.refresh(true);});
+        };
+        QObject::connect(&desktop,&Desktop::explorerRestarted,&tray,restorePins);
+        restorePins();
+    }
     taskbar.start();
     int resizeFrames = 0;
     if (preview || smoke) {
@@ -109,7 +167,22 @@ int main(int argc, char **argv) {
         if (smoke && desktop.search("").isEmpty()) return 7;
         qInfo() << "Desktops" << services.desktopCount() << "active" << services.currentDesktop()+1;
         if (smoke && services.currentDesktop() < 0) return 12;
-        auto sequence = QStringList{"dash", "music", "resources", "weather", "apps", "audio", "session", "utilities", "windows","controls","style","dock","notifications","tray"};
+        auto sequence = QStringList{"dash", "music", "resources", "weather", "apps", "audio", "session", "utilities", "windows","controls","style","settings","dock","notifications","tray"};
+        const QStringList sections{"settings","wifi","bluetooth","keys","monitors","system"};
+        if (preview) {
+            int insert=int(sequence.indexOf("settings"))+1;
+            for (auto section:sections.mid(1)) sequence.insert(insert++,section);
+            if (desktop.bindKey(0,'N',int(Qt::ControlModifier|Qt::AltModifier)).isEmpty() ||
+                !desktop.bindKey(0,'J',int(Qt::ControlModifier|Qt::ShiftModifier)).isEmpty() ||
+                !desktop.bindKey(0,0,0).isEmpty()) return 28;
+            auto clone=qobject_cast<QQuickWindow*>(secondaryComponent.createWithInitialProperties({{"secondary",true}}));
+            if (!clone || clone==bar || !clone->findChild<QQuickWindow*>("panel")) return 29;
+            delete clone;
+            for (const QString &key: QStringList{"Сеть","Часы"})
+                QMetaObject::invokeMethod(bar,"togglePin",Q_ARG(QVariant,QVariant(key)));
+            QMetaObject::invokeMethod(bar,"movePin",Q_ARG(QVariant,QVariant("Часы")),Q_ARG(QVariant,QVariant(-1)));
+            if (services.property("state").toMap()["pins"].toStringList()!=QStringList{"Часы","Сеть"}) return 32;
+        }
         auto test = new QTimer(&app);
         if (preview) {
             desktop.refreshAudio();
@@ -119,7 +192,7 @@ int main(int argc, char **argv) {
             if (!desktop.stats()["micMuted"].toBool()) return 19;
             desktop.toggleMic();
         }
-        QObject::connect(test, &QTimer::timeout, &app, [&, sequence, panel, test, attempts = 0, step = 0]() mutable {
+        QObject::connect(test, &QTimer::timeout, &app, [&, sequence, sections, panel, test, attempts = 0, step = 0]() mutable {
             if (step > 0) {
                 if (!panel->isVisible()) return app.exit(8);
                 if (!panel->property("opened").toBool()) {
@@ -127,7 +200,7 @@ int main(int argc, char **argv) {
                     return;
                 }
                 attempts = 0;
-                if (panel->property("visiblePages").toInt()!=1 || panel->property("page").toString()!=sequence[step-1]) {
+                if (panel->property("visiblePages").toInt()!=1 || panel->property("page").toString()!=(sections.contains(sequence[step-1]) ? QString("settings") : sequence[step-1])) {
                     qWarning() << "Unexpected page overlap" << sequence[step-1] << panel->property("visiblePages");
                     return app.exit(17);
                 }
@@ -135,6 +208,10 @@ int main(int argc, char **argv) {
                     return app.exit(10);
                 if (preview) {
                     const auto name = sequence[step-1];
+                    if (sections.contains(name)) {
+                        auto view=panel->findChild<QObject *>("settingsView");
+                        if (!view || view->property("current").toInt()!=sections.indexOf(name)) return app.exit(30);
+                    }
                     auto shot = panel->grabWindow();
                     const auto clip = panel->property("captureRect").toRect();
                     if (clip.isValid() && !clip.isEmpty()) {
@@ -250,7 +327,10 @@ int main(int argc, char **argv) {
                 waitForLock->start(100);
                 return;
             }
-            emit desktop.toggle(sequence[step++]);
+            if (sections.contains(sequence[step])) {
+                QMetaObject::invokeMethod(bar,"showPage",Q_ARG(QVariant,QVariant(sequence[step])));
+                ++step;
+            } else emit desktop.toggle(sequence[step++]);
             if (preview && sequence[step-1] == "audio") {
                 auto audio = panel->findChild<QObject *>("audioPanel");
                 if (!audio || !audio->setProperty("expanded", true)) return app.exit(19);

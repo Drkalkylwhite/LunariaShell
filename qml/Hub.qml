@@ -43,6 +43,7 @@ Item {
     }
     readonly property bool metering: panel.visible && panel.page === "music" && services.state.motion
     onMeteringChanged: services.listen(metering)
+    Component.onDestruction: if (metering) services.listen(false)
     property bool showLyrics: false
     readonly property bool lyricsVisible: panel.visible && panel.page === "music" && showLyrics
     onLyricsVisibleChanged: if (lyricsVisible) services.requestLyrics()

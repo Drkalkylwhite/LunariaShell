@@ -15,7 +15,7 @@ Item {
                 width: parent.width - 88; height: 38
                 text: "Утилиты"; font.pixelSize: 21; font.weight: Font.DemiBold
             }
-            Action { glyph: "palette"; hint: "Оформление"; base: theme.card; onClicked: bar.showPage("style") }
+            Action { glyph: "palette"; hint: "Оформление"; base: theme.card; onClicked: bar.showPage("settings") }
             Action { glyph: "close"; hint: "Закрыть"; base: theme.card; onClicked: panel.dismiss() }
         }
 
@@ -141,12 +141,12 @@ Item {
             Action {
                 width: (parent.width - 16) / 3; height: 40; base: theme.card
                 glyph: bar.net; caption: "Сеть"; ink: theme.secondary
-                onClicked: { panel.hide(); systemBridge.settings("network-status") }
+                onClicked: { bar.showPage("wifi") }
             }
             Action {
                 width: (parent.width - 16) / 3; height: 40; base: theme.card
                 glyph: "bluetooth"; caption: "BT"; ink: theme.primary
-                onClicked: { panel.hide(); systemBridge.settings("bluetooth") }
+                onClicked: { bar.showPage("bluetooth") }
             }
             Action {
                 width: (parent.width - 16) / 3; height: 40; base: theme.card

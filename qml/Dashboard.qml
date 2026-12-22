@@ -83,7 +83,7 @@ Item {
         Label { x: 162; y: 60; text: "Windows 11"; font.pixelSize: 15 }
         Icon { x: 132; y: 88; text: "schedule"; color: theme.tertiary; font.pixelSize: 18 }
         Label { x: 162; y: 88; text: Math.floor(dash.uptime/60)+" ч "+dash.uptime%60+" мин"; font.pixelSize: 14 }
-        Action { x: 288; y: 70; glyph: "settings"; hint: "Оформление"; onClicked: bar.showPage("style") }
+        Action { x: 288; y: 70; glyph: "settings"; hint: "Оформление"; onClicked: bar.showPage("settings") }
     }
     Rectangle {
         y: 134; width: 110; height: 280; radius: 16; color: theme.card

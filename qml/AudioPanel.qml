@@ -39,7 +39,7 @@ Item {
             Action {
                 enabled: !!bar.stats.micAvailable
                 glyph: !enabled ? "mic_none" : bar.stats.micMuted ? "mic_off" : "mic"
-                hint: !enabled ? "Микрофон недоступен" : (bar.stats.micMuted ? "Включить" : "Отключить") + " микрофон (Ctrl+Alt+M)"
+                hint: !enabled ? "Микрофон недоступен" : (bar.stats.micMuted ? "Включить" : "Отключить") + " микрофон" + bar.shortcutName(7)
                 ink: bar.stats.micMuted ? theme.danger : theme.secondary
                 base: theme.card; onClicked: systemBridge.toggleMic()
             }

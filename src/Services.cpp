@@ -193,6 +193,8 @@ Services::Services(bool preview)
     : prefs(QSettings::IniFormat,QSettings::UserScope,"CaelestiaWin","Shell"), demo(preview) {
     for (const auto key : {"frame","dock","dynamic","motion","osd","banners","desktopClock"})
         state[key] = preview || prefs.value(key,true).toBool();
+    state["pins"]=preview ? QStringList{} : prefs.value("pins").toStringList();
+    state["traySort"]=preview ? false : prefs.value("traySort",false).toBool();
     specBands.reserve(Spectrum::kBands);
     for (int i = 0; i < Spectrum::kBands; ++i)
         specBands << (preview ? (0.18 + 0.35 * std::abs(std::sin(i * 0.42))) : 0.0);
@@ -339,15 +341,14 @@ QVariantList Services::schemes() const {
 }
 
 void Services::setScheme(QString id) {
-    if (demo) return;
     bool valid = false;
     for (const auto &p : kSchemes) if (id == QLatin1String(p.id)) valid = true;
     if (!valid) return;
     state["scheme"] = id;
-    prefs.setValue("scheme", id);
+    if (!demo) prefs.setValue("scheme", id);
     if (id == "dynamic") {
         state["dynamic"] = true;
-        prefs.setValue("dynamic", true);
+        if (!demo) prefs.setValue("dynamic", true);
     }
     palette();
 }
@@ -396,9 +397,15 @@ void Services::setWallpaper(QString path) {
 }
 
 void Services::option(QString key, QVariant value) {
-    if (demo || !QStringList{"frame","dock","dynamic","light","motion","osd","banners","desktopClock","city"}.contains(key)) return;
+    if (key=="pins") {
+        state[key]=value.toStringList();
+        if (!demo) prefs.setValue(key,state[key]);
+        emit changed();
+        return;
+    }
+    if (!QStringList{"traySort","frame","dock","dynamic","light","motion","osd","banners","desktopClock","city"}.contains(key)) return;
     state[key] = value;
-    prefs.setValue(key,value);
+    if (!demo) prefs.setValue(key,value);
     if (key == "dynamic" || key == "light") palette();
     else emit changed();
 }
@@ -521,7 +528,8 @@ void Services::selectPlayer(QString id) {
 }
 
 void Services::listen(bool enabled) {
-    if (enabled && !demo) {
+    listeners=qMax(0,listeners+(enabled ? 1 : -1));
+    if (listeners && !demo) {
         fft.setActive(true);
         meter.start(35);
     } else {

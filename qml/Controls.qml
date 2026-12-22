@@ -74,13 +74,13 @@ Item {
                     caption: ["Сеть","Bluetooth",bar.stats.muted ? "Без звука" : "Звук "+Math.max(0,bar.stats.volume)+"%","Параметры","Системный трей","Окна"][index]
                     ink: index%2 ? theme.tertiary : theme.secondary
                     onClicked: {
-                        if (index === 2) systemBridge.mute()
+                        if (index < 2) bar.showPage(index===0 ? "wifi" : "bluetooth")
+                        else if (index === 2) systemBridge.mute()
                         else if(index === 4) bar.openTray()
                         else if(index === 5) bar.showPage("windows")
                         else {
                             panel.hide()
-                            if (index < 2) systemBridge.settings(modelData)
-                            else services.shortcut(modelData)
+                            services.shortcut(modelData)
                         }
                     }
                 }
@@ -101,6 +101,7 @@ Item {
             }
             Label { visible: !parent.count; anchors.centerIn: parent; text: "Новых уведомлений нет"; color: theme.dim }
         }
+        Action { glyph: "settings"; caption: "Все настройки"; width: 384; base: theme.card; onClicked: bar.showPage("settings") }
         Action { glyph: "notifications"; caption: "Центр уведомлений"; base: theme.card; width: 384; height: 44; onClicked: bar.showPage("notifications") }
     }
 }

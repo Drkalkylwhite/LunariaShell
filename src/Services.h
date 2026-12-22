@@ -68,6 +68,7 @@ private:
     QFutureWatcher<QVariantMap> track;
     QVariantMap state, media, lyrics, weather;
     QVariantList wallList, specBands;
+    int listeners=0;
     Spectrum fft;
     QString activePlayerId, lastLyricsKey;
     double peak = 0;

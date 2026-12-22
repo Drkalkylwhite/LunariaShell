@@ -12,8 +12,9 @@ Window {
     flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput | Qt.WindowStaysOnBottomHint
     width: Math.max(460, contentRow.implicitWidth + 64)
     height: 146
-    x: Math.round((Screen.width + bar.width - width) / 2)
-    y: Math.round(Screen.height * 0.14)
+    screen: bar.screen
+    x: bar.originX + Math.round((Screen.width + bar.width - width) / 2)
+    y: bar.originY + Math.round(Screen.height * 0.14)
 
     onVisibleChanged: if (visible) systemBridge.sendToBottom(clockWin)
     Timer { interval: 2500; repeat: true; running: clockWin.visible; onTriggered: systemBridge.sendToBottom(clockWin) }

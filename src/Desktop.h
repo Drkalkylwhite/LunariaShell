@@ -20,6 +20,8 @@ class Desktop final : public QObject, public QAbstractNativeEventFilter {
     Q_PROPERTY(QVariantList audioDevices READ audioDevices NOTIFY audioAppsChanged)
     Q_PROPERTY(bool keepAwake READ keepAwake WRITE setKeepAwake NOTIFY statsChanged)
     Q_PROPERTY(bool hasPin READ hasPin NOTIFY pinChanged)
+    Q_PROPERTY(QVariantList bindings MEMBER bindings NOTIFY bindingsChanged)
+    Q_PROPERTY(bool startup READ startup NOTIFY bindingsChanged)
     Q_PROPERTY(bool preview READ preview CONSTANT)
 public:
     explicit Desktop(bool preview);
@@ -35,6 +37,14 @@ public:
     bool keepAwake() const { return telemetry.keepAwake(); }
     void setKeepAwake(bool enabled);
     bool hasPin() const;
+    bool startup() const;
+    Q_INVOKABLE bool setStartup(bool enabled);
+    Q_INVOKABLE void captureShortcut(bool on) { editingShortcut=on; }
+    Q_INVOKABLE QString bindKey(int index, int key, int modifiers);
+    Q_INVOKABLE quintptr windowId(QQuickWindow *window) const {return window ? window->winId() : 0;}
+    Q_INVOKABLE bool ownsPointer(QQuickWindow *window) const;
+    void addBar(QQuickWindow *window);
+    void dropBar(QQuickWindow *window);
     bool preview() const { return demo; }
     Q_INVOKABLE QString icon(int index) const { return QString::number(quintptr(handles.value(index))); }
     Tiling tiling;
@@ -66,14 +76,21 @@ signals:
     void statsChanged();
     void audioAppsChanged();
     void pinChanged();
+    void explorerRestarted();
+    void shortcutConflict();
+    void bindingsChanged();
     void brightnessChanged();
     void notice(QString text);
     void toggle(QString page);
     void pointerSample(QPoint position, bool pressed);
-    void fullscreen(bool active);
+    void fullscreen(quintptr handle, bool active);
 private:
     void place();
     void updateFullscreen();
+    bool editingShortcut=false;
+    QVariantList bindings;
+    QMap<quintptr,APPBARDATA> extraBars;
+    QSet<quintptr> lowered;
     void refresh();
     void sample();
     void release();

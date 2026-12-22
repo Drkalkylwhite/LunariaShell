@@ -3,7 +3,7 @@ import QtQuick.Window
 
 Window {
     id: capWin
-    visible: captureBridge.active
+    visible: !bar.secondary && captureBridge.active
     x: 0; y: 0
     width: Screen.width; height: Screen.height
     color: "transparent"

@@ -11,10 +11,13 @@ Item {
     onWallModeChanged: if (wallMode) services.refreshWallpapers()
 
     readonly property var commands: [
+        { kind:"cmd", id:"settings", glyph:"settings", name:"Настройки LunariaShell", folder:"Оформление, запуск, сочетания клавиш" },
+        { kind:"cmd", id:"wifi", glyph:"wifi", name:"Wi-Fi", folder:"Доступные сети" },
+        { kind:"cmd", id:"bluetooth", glyph:"bluetooth", name:"Bluetooth", folder:"Поиск устройств" },
         { kind: "cmd", id: "wallmode", glyph: "wallpaper", name: "Обои (галерея)", folder: "Выбрать обои прямо в лаунчере (> обои)" },
         { kind: "cmd", id: "thememode", glyph: "palette", name: "Цветовые схемы", folder: "Catppuccin, Rosé Pine, Gruvbox, Nord, Tokyo Night (> тема)" },
         { kind: "cmd", id: "utilities", glyph: "widgets", name: "Утилиты", folder: "Не усыплять экран, снимок, запись и быстрые тогглы" },
-        { kind: "cmd", id: "snip", glyph: "crop", name: "Снимок области", folder: "Оверлей выделения и аннотаций (Ctrl+Alt+S)" },
+        { kind: "cmd", id: "snip", glyph: "crop", name: "Снимок области", folder: "Оверлей выделения и аннотаций" + bar.shortcutName(6) },
         { kind: "cmd", id: "clock", glyph: "schedule", name: services.state.desktopClock ? "Скрыть часы на столе" : "Показать часы на столе", folder: "Переключить виджет часов на рабочем столе" },
         { kind: "cmd", id: "awake", glyph: "coffee", name: bar.stats.keepAwake ? "Разрешить сон экрана" : "Не усыплять экран", folder: "Переключить режим бодрствования (Idle Inhibit)" },
         { kind: "cmd", id: "dash", glyph: "dashboard", name: "Обзор", folder: "Открыть панель Dashboard" },

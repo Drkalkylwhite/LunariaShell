@@ -3,25 +3,42 @@ import QtQuick.Window
 
 Window {
     id: bar
-    visible: true
+    property bool secondary: false
+    readonly property int originX: screen.virtualX
+    readonly property int originY: screen.virtualY
+    readonly property int rightEdge: originX + screen.width
+    visible: !secondary
     width: 52
     height: systemBridge.preview ? 820 : Screen.desktopAvailableHeight
     x: 0
     y: 0
     color: theme.bg
     flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
-    onClosing: Qt.quit()
+    onClosing: if (!secondary) Qt.quit()
     QtObject {
         id: theme
-        readonly property color bg: services.state.bg
-        readonly property color card: services.state.card
-        readonly property color hover: services.state.hover
-        readonly property color primary: services.state.primary
-        readonly property color secondary: services.state.secondary
-        readonly property color tertiary: services.state.tertiary
-        readonly property color text: services.state.text
-        readonly property color dim: services.state.dim
-        readonly property color danger: services.state.danger
+        component PaletteMotion: ColorAnimation {
+            duration:services.state.motion ? 240 : 0
+            easing.type:Easing.InOutCubic
+        }
+        property color bg: services.state.bg
+        Behavior on bg { PaletteMotion {} }
+        property color card: services.state.card
+        Behavior on card { PaletteMotion {} }
+        property color hover: services.state.hover
+        Behavior on hover { PaletteMotion {} }
+        property color primary: services.state.primary
+        Behavior on primary { PaletteMotion {} }
+        property color secondary: services.state.secondary
+        Behavior on secondary { PaletteMotion {} }
+        property color tertiary: services.state.tertiary
+        Behavior on tertiary { PaletteMotion {} }
+        property color text: services.state.text
+        Behavior on text { PaletteMotion {} }
+        property color dim: services.state.dim
+        Behavior on dim { PaletteMotion {} }
+        property color danger: services.state.danger
+        Behavior on danger { PaletteMotion {} }
     }
     property bool fullscreen: false
     property bool locked: false
@@ -32,11 +49,20 @@ Window {
     property bool unread: false
     property int serial: 0
     property bool awaitTray: false
-    property var pinnedKeys: []
+    readonly property var pinnedKeys: services.state.pins || []
     readonly property var pinned: pinnedKeys.map(k=>trayBridge.items.findIndex(i=>i.key===k)).filter(i=>i>=0)
+    function shortcutName(index) {
+        return " ("+(systemBridge.bindings[index]?.label || "")+")"
+    }
     function togglePin(key) {
-        if(pinnedKeys.includes(key)) pinnedKeys=pinnedKeys.filter(k=>k!==key)
-        else pinnedKeys=pinnedKeys.concat([key]).slice(-3)
+        services.option("pins", pinnedKeys.includes(key) ? pinnedKeys.filter(k=>k!==key) : pinnedKeys.concat([key]).slice(-3))
+    }
+    function movePin(key,step) {
+        const keys=Array.from(pinnedKeys), i=keys.indexOf(key)
+        if (i<0 || i+step<0 || i+step>=keys.length) return
+        keys.splice(i,1)
+        keys.splice(i+step,0,key)
+        services.option("pins",keys)
     }
     function addEvent(message) {
         const now = new Date()
@@ -88,6 +114,12 @@ Window {
 
     function showPage(name) {
         if (locked) return
+        const pages=["settings","wifi","bluetooth","keys","monitors","system"]
+        if (pages.indexOf(name)>0) {
+            nexus.select(pages.indexOf(name))
+            if (panel.visible && panel.page==="settings") return
+            name="settings"
+        } else if (name==="settings") nexus.select(0)
         if (name === "capture") { panel.hide(); captureBridge.begin(); return }
         if (panel.visible && panel.page === name && !closing.running && !panel.hoveredOpen) {
             panel.dismiss()
@@ -130,9 +162,12 @@ Window {
     Connections {
         target: systemBridge
         function onNotice(text) { bar.addEvent(text) }
-        function onToggle(page) { bar.showPage(page) }
-        function onFullscreen(active) {
-            bar.fullscreen = active
+        function onToggle(page) {
+            if (page==="capture" ? !bar.secondary : systemBridge.preview || systemBridge.ownsPointer(bar))
+                bar.showPage(page)
+        }
+        function onFullscreen(handle,active) {
+            if (handle===systemBridge.windowId(bar)) bar.fullscreen = active
         }
         function onStatsChanged() {
             const v = systemBridge.stats.volume
@@ -157,7 +192,7 @@ Window {
     Action {
         id: logo
         anchors { horizontalCenter: parent.horizontalCenter; top: parent.top; topMargin: 10 }
-        hint: "Приложения (Ctrl+Alt+Пробел)"
+        hint: "Приложения" + bar.shortcutName(0)
         onClicked: bar.showPage("apps")
         Image { anchors.centerIn: parent; source: "../assets/logo.svg"; sourceSize: Qt.size(29,29) }
     }
@@ -202,7 +237,7 @@ Window {
         id: lower
         anchors { bottom: parent.bottom; bottomMargin: 10; horizontalCenter: parent.horizontalCenter }
         spacing: bar.height > 620 ? 10 : 2
-        Action { glyph: "dock_to_bottom"; hint: "Dock (Ctrl+Alt+B)"; visible: bar.height > 636 && services.state.dock; onClicked: bar.showPage("dock") }
+        Action { glyph: "dock_to_bottom"; hint: "Dock" + bar.shortcutName(4); visible: bar.height > 636 && services.state.dock; onClicked: bar.showPage("dock") }
         Action { glyph: "music_note"; visible: bar.height > 670; hint: "Музыка"; ink: theme.secondary; onClicked: bar.showPage("music") }
         Rectangle {
             visible: height > 0
@@ -239,12 +274,12 @@ Window {
             onClicked: bar.openTray()
         }
         Action {
-            glyph: bar.unread ? "notifications_active" : "notifications"; hint: "Уведомления (Ctrl+Alt+N)"
+            glyph: bar.unread ? "notifications_active" : "notifications"; hint: "Уведомления" + bar.shortcutName(1)
             onClicked: bar.showPage("notifications")
             Rectangle { x: 27; y: 5; width: 7; height: 7; radius: 4; color: theme.tertiary; visible: bar.unread }
         }
         Action {
-            height: 86; hint: "Обзор (Ctrl+Alt+D)"
+            height: 86; hint: "Обзор" + bar.shortcutName(2)
             onClicked: bar.showPage("dash")
             Column {
                 anchors.centerIn: parent
@@ -287,26 +322,28 @@ Window {
                     visible: !!bar.stats.micAvailable; height: 30
                     glyph: bar.stats.micMuted ? "mic_off" : "mic"
                     ink: bar.stats.micMuted ? theme.danger : theme.secondary
-                    hint: (bar.stats.micMuted ? "Включить" : "Отключить") + " микрофон (Ctrl+Alt+M)"
+                    hint: (bar.stats.micMuted ? "Включить" : "Отключить") + " микрофон" + bar.shortcutName(7)
                     onClicked: systemBridge.toggleMic()
                 }
                 Action { height: 34; glyph: bar.net; hint: "Сеть и утилиты"; ink: theme.secondary; onClicked: bar.showPage("utilities") }
                 Action { visible: bar.stats.battery >= 0; height: 34; glyph: "battery_full"; hint: "Батарея"; onClicked: systemBridge.settings("batterysaver") }
             }
         }
-        Action { glyph: "power_settings_new"; hint: "Сеанс (Ctrl+Alt+P)"; ink: theme.danger; onClicked: bar.showPage("session") }
+        Action { glyph: "power_settings_new"; hint: "Сеанс" + bar.shortcutName(3); ink: theme.danger; onClicked: bar.showPage("session") }
     }
 
     Window {
         id: panel
         // Keep drawers independent of the appbar's native fullscreen Z-order changes.
         transientParent: null
+        screen: bar.screen
+        readonly property bool preferences: page==="settings"
         // Track the actual visible page, including transient overlaps during tests.
         readonly property int visiblePages: [hub, controls, sessionMenu, utilitiesView, dockView, launcher, audioView,
-                                             windowsView, notificationView, trayView].filter(item=>item.visible).length
+                                             windowsView, notificationView, trayView, nexus].filter(item=>item.visible).length
         objectName: "panel"
         readonly property bool ready: !sheet.running && body.progress === 1
-        readonly property bool opened: ready && (!topSheet || (!hub.moving && !wide.running && !tall.running))
+        readonly property bool opened: ready && (!preferences || !nexus.moving) && (!topSheet || (!hub.moving && !wide.running && !tall.running))
         property string page: ""
         property bool hoveredOpen: false
         property int resizeSteps: 0
@@ -317,7 +354,7 @@ Window {
             if (!visible || closing.running) return
             const px = pos.x - panel.x, py = pos.y - panel.y
             const outside = px < 0 || px >= panel.width || py < 0 || py >= panel.height
-            if (newPress) outsidePressed = outside && ready
+            if (newPress) outsidePressed = outside && ready && !preferences
             if (!pressed && outsidePressed) {
                 outsidePressed = false
                 if (outside) dismiss()
@@ -334,18 +371,18 @@ Window {
         onHubWidthChanged: if (topSheet && visible && ready) resizeSteps++
         Behavior on hubWidth { enabled: panel.ready && panel.visible && panel.topSheet; Motion { id: wide; kind: Motion.Standard; factor: 0.9 } }
         Behavior on hubHeight { enabled: panel.ready && panel.visible && panel.topSheet; Motion { id: tall; kind: Motion.Standard; factor: 0.9 } }
-        readonly property bool centered: topSheet || ["apps","dock"].includes(page)
-        readonly property int topMaxWidth: Math.min(Screen.width - bar.width, 1000 + 40)
+        readonly property bool centered: preferences || topSheet || ["apps","dock"].includes(page)
+        readonly property int topMaxWidth: Math.min(bar.screen.width - bar.width, 1000 + 40)
         readonly property int topMaxHeight: Math.min(bar.height, 518)
         readonly property int contentWidth: page === "session" ? sessionMenu.pending ? 380 : 112 : page === "utilities" ? 360 : rightSide ? 430 : page==="tray" ? 420 : topSheet ? Math.round(hubWidth) : page === "apps" ? 632 :
-            page === "dock" ? Math.min(Screen.width-100, 202+Math.min(10,systemBridge.windows.length)*54) :
+            page === "dock" ? Math.min(bar.screen.width-100, 202+Math.min(10,systemBridge.windows.length)*54) :
             page === "windows" || page === "controls" || page === "style" ? 420 : 360
         // Keep the OS window geometry constant while topSheet tabs animate on GPU to avoid DWM swapchain jitter.
-        width: topSheet ? topMaxWidth : Math.min(Screen.width - bar.width, contentWidth + (centered ? 40 : 20))
-        height: topSheet ? topMaxHeight : Math.min(bar.height, page==="session" ? sessionMenu.pending ? 208 : 620 : page === "utilities" ? utilitiesView.panelHeight : rightSide ? bar.height : page==="tray" ? 540 : page === "dock" ? 84 : page === "style" ? 629 : page === "controls" ? 510 : page === "apps" ? launcher.panelHeight : page === "windows" ? 530 : audioView.panelHeight)
+        width: preferences ? Math.min(bar.screen.width-bar.width-16, Math.round(height*16/9),1180) : topSheet ? topMaxWidth : Math.min(bar.screen.width - bar.width, contentWidth + (centered ? 40 : 20))
+        height: preferences ? Math.min(bar.height-18,Math.max(520,Math.round(bar.height*0.70))) : topSheet ? topMaxHeight : Math.min(bar.height, page==="session" ? sessionMenu.pending ? 208 : 620 : page === "utilities" ? utilitiesView.panelHeight : rightSide ? bar.height : page==="tray" ? 540 : page === "dock" ? 84 : page === "style" ? 629 : page === "controls" ? 566 : page === "apps" ? launcher.panelHeight : page === "windows" ? 530 : audioView.panelHeight)
         Behavior on height { enabled: (panel.page==="apps" || panel.page==="audio") && panel.ready && panel.visible; Motion {} }
-        x: rightSide ? Screen.width-width : centered ? Math.round((Screen.width - width + bar.width) / 2) : bar.x + bar.width
-        y: bar.y + (page==="notifications" || topSheet ? 0 : page === "windows" || page==="session" ? Math.round((bar.height-height)/2) : bar.height-height)
+        x: rightSide ? bar.rightEdge-width : centered ? bar.originX + Math.round((bar.screen.width - width + bar.width) / 2) : bar.x + bar.width
+        y: bar.y + (page==="notifications" || topSheet ? 0 : preferences || page === "windows" || page==="session" ? Math.round((bar.height-height)/2) : bar.height-height)
         readonly property rect captureRect: topSheet
             ? Qt.rect(Math.max(0, Math.floor(body.x - 20)), 0, Math.min(width, Math.ceil(body.width + 40)), Math.min(height, Math.ceil(body.height)))
             : Qt.rect(0, 0, width, height)
@@ -356,7 +393,7 @@ Window {
             sheet.stop()
             closing.restart()
         }
-        Shortcut { sequences: ["Escape"]; onActivated: panel.dismiss() }
+        Shortcut { enabled: !panel.preferences || nexus.recording<0; sequences: ["Escape"]; onActivated: panel.dismiss() }
         Motion { id: sheet; target: body; property: "progress"; kind: Motion.Standard; factor: 0.78; from: 0; to: 1 }
         Motion {
             id: closing; target: body; property: "progress"; kind: Motion.Exit; to: 0
@@ -384,13 +421,14 @@ Window {
                 xScale: panel.centered ? 1-0.05*body.offset : 1
                 yScale: panel.centered ? 1 : 1-0.05*body.offset
             }
-            width: panel.topSheet ? Math.min(panel.width - 40, panel.hubWidth) : panel.width - (panel.centered ? 40 : 20)
+            width: panel.preferences ? panel.width : panel.topSheet ? Math.min(panel.width - 40, panel.hubWidth) : panel.width - (panel.centered ? 40 : 20)
             height: panel.topSheet ? Math.min(panel.height, panel.hubHeight) : panel.height - (panel.centered ? 0 : 40)
-            x: panel.topSheet ? (panel.width - width) / 2 : panel.rightSide ? 20 + width*offset : panel.centered ? 20 : -width*offset
-            y: panel.centered ? (panel.topSheet ? -1 : 1)*height*offset : 20
+            x: panel.preferences ? 0 : panel.topSheet ? (panel.width - width) / 2 : panel.rightSide ? 20 + width*offset : panel.centered ? 20 : -width*offset
+            y: panel.preferences ? 18*offset : panel.centered ? (panel.topSheet ? -1 : 1)*height*offset : 20
             radius: 26
             Rectangle {
                 color: theme.bg
+                visible: !panel.preferences
                 width: panel.centered ? parent.width : 32
                 height: panel.centered ? 32 : parent.height
                 x: panel.rightSide ? parent.width-width : 0
@@ -398,11 +436,11 @@ Window {
             }
             // Inverted corners at the junction with the screen edge.
             Repeater {
-                model: 2
+                model: panel.preferences ? 0 : 2
                 Canvas {
                     width: 20; height: 20
                     x: panel.centered ? (index ? body.width : -20) : panel.rightSide ? body.width-width : 0
-                    y: panel.centered ? (!panel.topSheet ? body.height-20 : 0) : (index ? body.height : -20)
+                    y: panel.preferences ? 18*offset : panel.centered ? (!panel.topSheet ? body.height-20 : 0) : (index ? body.height : -20)
                     transform: Scale {
                         origin.x: 10; origin.y: 10
                         xScale: panel.rightSide || (panel.centered && !index) ? -1 : 1
@@ -426,6 +464,7 @@ Window {
                 scale: Math.min(1,parent.width/width,parent.height/height)
                 visible: panel.topSheet
             }
+            Nexus { id: nexus; anchors.fill: parent; visible: panel.preferences }
             Controls { id: controls; anchors.fill: parent; visible: panel.page === "controls" || panel.page === "style" }
             Session { id: sessionMenu; anchors.fill: parent; visible: panel.page === "session" }
             Utilities { id: utilitiesView; anchors.fill: parent; visible: panel.page === "utilities" }

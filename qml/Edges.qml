@@ -37,13 +37,14 @@ Item {
 
     // Stacked interactive notification toasts (up to 4 simultaneously, swipe or click to dismiss)
     Window {
+        screen: bar.screen
         id: toastStack
         visible: edges.available && !panel.visible && edges.toasts.length > 0
         color: "transparent"
         width: 382
         height: Math.max(96, edges.toasts.length * 98)
         flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
-        x: Screen.width - width - 16
+        x: bar.rightEdge - width - 16
         y: bar.y + 18
 
         Column {
@@ -100,12 +101,13 @@ Item {
     }
 
     component Rim: Window {
+        screen: bar.screen
         id: rim
         property bool bottom: false
         visible: edges.available && services.state.frame
         x: edges.widthLeft
         y: bar.y + (bottom ? bar.height-height : 0)
-        width: Screen.width - x
+        width: bar.rightEdge - x
         height: 35
         color: "transparent"
         flags: edges.overlay
@@ -127,8 +129,9 @@ Item {
     Rim {}
     Rim { bottom: true }
     Window {
+        screen: bar.screen
         flags: edges.overlay
-        x: Screen.width-width; width: edges.thickness; y: bar.y; height: bar.height
+        x: bar.rightEdge-width; width: edges.thickness; y: bar.y; height: bar.height
         color: theme.bg; visible: edges.available && services.state.frame
     }
 
@@ -138,10 +141,10 @@ Item {
     property string consumed: ""
     property bool held: false
     function edgeAt(pos) {
-        const w = bar.screen.width
+        const w = bar.rightEdge
         const h = bar.height
         const y = pos.y - bar.y
-        if (pos.x < widthLeft || pos.x >= w || y < 0 || pos.y >= bar.screen.height) return ""
+        if (pos.x < widthLeft || pos.x >= w || y < 0 || pos.y >= bar.originY + bar.screen.height) return ""
         const dx = Math.abs(pos.x - (w + widthLeft) / 2)
         if (y < 6 && dx <= Math.min(260, (w - widthLeft) * 0.21)) return "dash"
         if (pos.x >= w - 6 && y < h) {
@@ -149,7 +152,7 @@ Item {
             if (y >= h - Math.min(160, h * 0.20)) return "utilities"
         }
         if (services.state.dock && dx <= 140 &&
-            ((y >= h - 6 && y < h) || pos.y >= bar.screen.height - 6)) return "dock"
+            ((y >= h - 6 && y < h) || pos.y >= bar.originY + bar.screen.height - 6)) return "dock"
         return ""
     }
     Connections {
@@ -186,6 +189,7 @@ Item {
     Timer { id: hideTimer; interval: 1300 }
     // Right-edge OSD supporting both Volume and Brightness
     Window {
+        screen: bar.screen
         id: levelPanel
         flags: edges.overlay
         readonly property bool bright: edges.osdMode === "brightness"
@@ -194,7 +198,7 @@ Item {
         Behavior on reveal { Motion { kind: Motion.Standard } }
         visible: edges.available && !panel.visible && reveal > 0
         color: "transparent"; width: 76; height: 270
-        x: Screen.width-width; y: bar.y+Math.round((bar.height-height)/2)
+        x: bar.rightEdge-width; y: bar.y+Math.round((bar.height-height)/2)
         Rectangle {
             x: 8+width*(1-levelPanel.reveal); y: 15; width: 68; height: 240; radius: 25
             color: theme.bg

@@ -3,6 +3,9 @@
 #include "Spectrum.h"
 #include <QClipboard>
 #include <QCursor>
+#include <QScreen>
+#include <QKeySequence>
+#include <QDir>
 #include <QCoreApplication>
 #include <QCryptographicHash>
 #include <QEventLoop>
@@ -197,6 +200,21 @@ int rankApp(const QString &name, const QString &query) {
 }
 
 Desktop::Desktop(bool preview) : tiling(preview || QCoreApplication::arguments().contains("--smoke")), demo(preview) {
+    QSettings prefs(QSettings::IniFormat,QSettings::UserScope,"CaelestiaWin","Shell");
+    const QStringList names{"Приложения","Уведомления","Обзор","Сеанс","Dock","Утилиты","Снимок","Микрофон","Настройки"};
+    const QList<int> defaults{VK_SPACE,'N','D','P','B','U','S','M',VK_OEM_COMMA};
+    for (int i=0;i<names.size();++i) {
+        const int id=i<7 ? i+1 : i+2;
+        const QString label="Ctrl+Alt+"+(i==0 ? QString("Space") : i==8 ? QString(",") : QString(QChar(defaults[i])));
+        QVariantMap hk{{"id",id},{"name",names[i]},{"vk",defaults[i]},{"mods",int(MOD_CONTROL|MOD_ALT)},
+                       {"label",label},{"defaultLabel",label},{"defaultKey",defaults[i]}};
+        if (!demo) {
+            const auto v=prefs.value("shortcut/"+QString::number(id)).toMap();
+            if (v.contains("vk") && v.contains("mods") && v.contains("label"))
+                for (auto k:{"vk","mods","label"}) hk[k]=v[k];
+        }
+        bindings.append(hk);
+    }
     cpuBrand = readCpuBrand();
     cpuThreads = int(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
     if (!demo) {
@@ -243,6 +261,79 @@ Desktop::Desktop(bool preview) : tiling(preview || QCoreApplication::arguments()
 
 Desktop::~Desktop() { release(); }
 
+namespace {
+const auto runKey=QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+QString launchCommand() {
+    return "\"" + QDir::toNativeSeparators(QCoreApplication::applicationFilePath()) + "\"";
+}
+}
+bool Desktop::startup() const {
+    return !demo && QSettings(runKey,QSettings::NativeFormat).value("LunariaShell").toString()==launchCommand();
+}
+bool Desktop::setStartup(bool enabled) {
+    if (demo) return false;
+    QSettings run(runKey,QSettings::NativeFormat);
+    if (enabled) run.setValue("LunariaShell",launchCommand());
+    else run.remove("LunariaShell");
+    run.sync();
+    emit bindingsChanged();
+    return run.status()==QSettings::NoError && startup()==enabled;
+}
+QString Desktop::bindKey(int index,int key,int modifiers) {
+    if (index<0 || index>=bindings.size()) return "Нет такой команды";
+    auto hk=bindings[index].toMap();
+    int vk=key, mods=0;
+    QString label;
+    if (!key) {
+        vk=hk["defaultKey"].toInt();
+        mods=MOD_CONTROL|MOD_ALT;
+        label=hk["defaultLabel"].toString();
+    } else {
+        if (key>=Qt::Key_F1 && key<=Qt::Key_F24) vk=VK_F1+key-Qt::Key_F1;
+        else if (key==Qt::Key_Comma) vk=VK_OEM_COMMA;
+        else if (!(key>='A' && key<='Z') && !(key>='0' && key<='9') && key!=Qt::Key_Space)
+            return "Используйте букву A–Z, цифру, F1–F24 или пробел";
+        if (modifiers & Qt::ControlModifier) mods|=MOD_CONTROL;
+        if (modifiers & Qt::AltModifier) mods|=MOD_ALT;
+        if (modifiers & Qt::ShiftModifier) mods|=MOD_SHIFT;
+        if (modifiers & Qt::MetaModifier) mods|=MOD_WIN;
+        if (!(mods & (MOD_CONTROL|MOD_ALT|MOD_WIN))) return "Добавьте Ctrl, Alt или Win";
+        label=QKeySequence(QKeyCombination::fromCombined(key|modifiers)).toString(QKeySequence::PortableText);
+    }
+    const int id=hk["id"].toInt();
+    for (const auto &other: bindings) {
+        auto entry=other.toMap();
+        if (entry["id"]!=id && entry["vk"]==vk && entry["mods"]==mods)
+            return "Уже назначено: "+entry["name"].toString();
+    }
+    if (!demo) {
+        if (!data.hWnd) return "Нет активной панели";
+        if (vk!=hk["vk"] || mods!=hk["mods"] || hk["conflict"].toBool()) {
+            // Reserve the combination before releasing the old one.
+            if (!RegisterHotKey(data.hWnd,100+id,mods|MOD_NOREPEAT,vk)) return "Сочетание занято в Windows";
+            UnregisterHotKey(data.hWnd,100+id);
+            UnregisterHotKey(data.hWnd,id);
+            if (!RegisterHotKey(data.hWnd,id,mods|MOD_NOREPEAT,vk)) {
+                RegisterHotKey(data.hWnd,id,hk["mods"].toUInt()|MOD_NOREPEAT,hk["vk"].toUInt());
+                return "Не удалось назначить сочетание";
+            }
+        }
+        QSettings prefs(QSettings::IniFormat,QSettings::UserScope,"CaelestiaWin","Shell");
+        prefs.setValue("shortcut/"+QString::number(id),QVariantMap{{"vk",vk},{"mods",mods},{"label",label}});
+    }
+    hk["vk"]=vk; hk["mods"]=mods; hk["label"]=label; hk["conflict"]=false;
+    bindings[index]=hk;
+    emit bindingsChanged();
+    return {};
+}
+
+bool Desktop::ownsPointer(QQuickWindow *window) const {
+    if (!window) return false;
+    if (QCoreApplication::arguments().contains("--smoke")) return true;
+    const auto screen=QGuiApplication::screenAt(QCursor::pos());
+    return (screen ? screen : QGuiApplication::primaryScreen())==window->screen();
+}
+
 bool Desktop::attach(QQuickWindow *bar) {
     data.hWnd = reinterpret_cast<HWND>(bar->winId());
     data.uCallbackMessage = callback;
@@ -251,20 +342,16 @@ bool Desktop::attach(QQuickWindow *bar) {
     if (!registered) return false;
     qApp->installNativeEventFilter(this);
     connect(qApp, &QCoreApplication::aboutToQuit, this, &Desktop::release);
-    struct Hotkey { int id; UINT vk; const char *label; };
-    for (const auto &hk : {
-             Hotkey{1, VK_SPACE, "Ctrl+Alt+Space"},
-             Hotkey{2, 'N', "Ctrl+Alt+N"},
-             Hotkey{3, 'D', "Ctrl+Alt+D"},
-             Hotkey{4, 'P', "Ctrl+Alt+P"},
-             Hotkey{5, 'B', "Ctrl+Alt+B"},
-             Hotkey{6, 'U', "Ctrl+Alt+U"},
-             Hotkey{7, 'S', "Ctrl+Alt+S"},
-             Hotkey{9, 'M', "Ctrl+Alt+M"},
-         }) {
-        if (!RegisterHotKey(data.hWnd, hk.id, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, hk.vk))
-            qWarning("%s unavailable", hk.label);
+    for (auto &row : bindings) {
+        auto hk=row.toMap();
+        const int id=hk["id"].toInt();
+        if (!RegisterHotKey(data.hWnd,id,MOD_NOREPEAT|hk["mods"].toUInt(),hk["vk"].toUInt())) {
+            hk["conflict"]=true;
+            row=hk;
+            qWarning() << "Shortcut unavailable" << hk["label"];
+        }
     }
+    emit bindingsChanged();
     // Transparent edge windows can lose hit testing when Explorer changes Z order.
     // Use Qt desktop coordinates so the hit zones match the QML geometry at any DPI.
     if (!QCoreApplication::arguments().contains("--smoke")) {
@@ -288,9 +375,11 @@ bool Desktop::attach(QQuickWindow *bar) {
 
 void Desktop::release() {
     if (!data.hWnd) return;
+    for (auto &entry: extraBars) SHAppBarMessage(ABM_REMOVE,&entry);
+    extraBars.clear();
     pointerTimer.stop();
     qApp->removeNativeEventFilter(this);
-    for (int id : {1,2,3,4,5,6,7,9}) UnregisterHotKey(data.hWnd, id);
+    for (int id : {1,2,3,4,5,6,7,9,10}) UnregisterHotKey(data.hWnd, id);
     Shell_NotifyIconW(NIM_DELETE,&tray);
     if (tray.hIcon) DestroyIcon(tray.hIcon);
     if (registered) SHAppBarMessage(ABM_REMOVE, &data);
@@ -298,34 +387,71 @@ void Desktop::release() {
     registered = false;
 }
 
+void Desktop::addBar(QQuickWindow *window) {
+    APPBARDATA item{sizeof(APPBARDATA)};
+    item.hWnd=reinterpret_cast<HWND>(window->winId());
+    item.uCallbackMessage=callback;
+    item.uEdge=ABE_LEFT;
+    if (SHAppBarMessage(ABM_NEW,&item)) {
+        extraBars.insert(quintptr(item.hWnd),item);
+        place();
+    }
+}
+
+void Desktop::dropBar(QQuickWindow *window) {
+    lowered.remove(quintptr(window->winId()));
+    auto entry=extraBars.take(quintptr(window->winId()));
+    if (entry.hWnd) SHAppBarMessage(ABM_REMOVE,&entry);
+}
+
 void Desktop::place() {
     if (!registered || placing) return;
     QScopedValueRollback<bool> guard(placing, true);
-    int width = MulDiv(52, GetDpiForWindow(data.hWnd), 96);
-    data.rc = {0, 0, width, GetSystemMetrics(SM_CYSCREEN)};
-    SHAppBarMessage(ABM_QUERYPOS, &data);
-    data.rc.right = data.rc.left + width;
-    SHAppBarMessage(ABM_SETPOS, &data);
-    SetWindowPos(data.hWnd, nullptr, data.rc.left, data.rc.top, width,
-                 data.rc.bottom - data.rc.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    auto reserve=[](APPBARDATA &item,bool primary) {
+        MONITORINFO mi{sizeof(mi)};
+        auto monitor=primary ? MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY) :
+                               MonitorFromWindow(item.hWnd,MONITOR_DEFAULTTONEAREST);
+        if (!GetMonitorInfoW(monitor,&mi)) return;
+        const int width=MulDiv(52,GetDpiForWindow(item.hWnd),96);
+        item.rc=mi.rcMonitor;
+        item.rc.right=item.rc.left+width;
+        SHAppBarMessage(ABM_QUERYPOS,&item);
+        item.rc.right=item.rc.left+width;
+        SHAppBarMessage(ABM_SETPOS,&item);
+        SetWindowPos(item.hWnd,nullptr,item.rc.left,item.rc.top,width,
+                     item.rc.bottom-item.rc.top,SWP_NOZORDER|SWP_NOACTIVATE);
+    };
+    reserve(data,true);
+    for (auto &entry:extraBars) reserve(entry,false);
 }
 
 bool Desktop::nativeEventFilter(const QByteArray &eventType, void *message, qintptr *) {
     if (eventType != "windows_generic_MSG") return false;
     const auto m = static_cast<MSG *>(message);
-    if (m->hwnd != data.hWnd) return false;
+    if (m->hwnd != data.hWnd) {
+        if (extraBars.contains(quintptr(m->hwnd)) && !placing &&
+            (m->message==WM_DPICHANGED || (m->message==callback && m->wParam==ABN_POSCHANGED)))
+            QTimer::singleShot(100,this,&Desktop::place);
+        return false;
+    }
     if (m->message == callback+1) {
         if (m->lParam == WM_LBUTTONUP) { emit toggle("dash"); return true; }
         if (m->lParam == WM_RBUTTONUP) { emit toggle("controls"); return true; }
     } else if (m->message == restart) {
         Shell_NotifyIconW(NIM_ADD,&tray);
+        emit explorerRestarted();
         registered = SHAppBarMessage(ABM_NEW, &data) != 0;
+        for (auto &entry : extraBars) SHAppBarMessage(ABM_NEW,&entry);
         place();
     } else if (m->message == WM_HOTKEY) {
+        if (editingShortcut) {
+            emit shortcutConflict();
+            return true;
+        }
         if (m->wParam == 9) { toggleMic(); return true; }
         static const QMap<WPARAM, QString> pages{
             {1, "apps"}, {2, "notifications"}, {3, "dash"}, {4, "session"},
-            {5, "dock"}, {6, "utilities"}, {7, "capture"}
+            {5, "dock"}, {6, "utilities"}, {7, "capture"}, {10,"settings"}
         };
         if (pages.contains(m->wParam)) {
             emit toggle(pages.value(m->wParam));
@@ -350,17 +476,26 @@ void Desktop::updateFullscreen() {
     POINT origin{};
     wchar_t cls[128]{};
     GetClassNameW(window, cls, 128);
-    const bool active = window && pid != GetCurrentProcessId() && window != GetShellWindow() &&
-        wcscmp(cls, L"WorkerW") && wcscmp(cls, L"Progman") && wcscmp(cls, L"Shell_TrayWnd") &&
+    const bool candidate = window && pid != GetCurrentProcessId() && window != GetShellWindow() &&
+        wcscmp(cls, L"WorkerW") && wcscmp(cls, L"Progman") && wcscmp(cls, L"Shell_TrayWnd") && wcscmp(cls, L"Shell_SecondaryTrayWnd") &&
         IsWindowVisible(window) && !IsIconic(window) && !IsZoomed(window) &&
-        GetClientRect(window, &client) && ClientToScreen(window, &origin) &&
-        origin.x == 0 && origin.y == 0 && client.right == GetSystemMetrics(SM_CXSCREEN) &&
-        client.bottom == GetSystemMetrics(SM_CYSCREEN);
-    if (active == full) return;
-    full = active;
-    emit fullscreen(full);
-    SetWindowPos(data.hWnd, full ? HWND_BOTTOM : HWND_TOPMOST,
-                 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        GetClientRect(window, &client) && ClientToScreen(window, &origin);
+    auto check=[&](HWND hwnd) {
+        MONITORINFO mi{sizeof(mi)};
+        const auto &rect=mi.rcMonitor;
+        const bool active=candidate && GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&mi) &&
+            origin.x==rect.left && origin.y==rect.top && client.right==rect.right-rect.left &&
+            client.bottom==rect.bottom-rect.top;
+        const auto key=quintptr(hwnd);
+        if (lowered.contains(key)==active) return active;
+        if (active) lowered.insert(key); else lowered.remove(key);
+        emit fullscreen(key,active);
+        SetWindowPos(hwnd,active ? HWND_BOTTOM : HWND_TOPMOST,0,0,0,0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        return active;
+    };
+    full=check(data.hWnd);
+    for (const auto &entry: std::as_const(extraBars)) check(entry.hWnd);
 }
 
 void Desktop::refresh() {
