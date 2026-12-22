@@ -1,6 +1,6 @@
 # LunariaShell 0.7.0
 
-**[Сборка из исходников](#сборка)** · **[История изменений (CHANGELOG)](CHANGELOG.md)**
+**[Скачать для Windows 11 x64 (ZIP, 30 МБ)](https://github.com/Drkalkylwhite/LunariaShell/releases/download/v0.7.0/LunariaShell-0.7.0-windows-x64.zip)** · [Релиз и контрольные суммы](https://github.com/Drkalkylwhite/LunariaShell/releases/tag/v0.7.0) · [История изменений](CHANGELOG.md) · [Сборка из исходников](#сборка)
 
 Закройте предыдущую версию, распакуйте ZIP в отдельную папку и запустите `CaelestiaWin.exe`. Чтобы сразу скрыть панель задач Windows, запустите `CaelestiaOnly.exe`. Вернуть панель можно через `RestoreTaskbar.cmd` или `CaelestiaOnly.exe --restore`.
 
@@ -95,10 +95,10 @@ LunariaShell — независимая оболочка на C++20 и Qt Quick 
 
 ## Уведомления Windows (MSIX)
 
-Обычная версия EXE хранит до 100 событий оболочки в памяти и открывает центр уведомлений Windows (`Win+N`). Для чтения и пересылки реальных уведомлений сторонних приложений в баннеры LunariaShell соберите и установите неподписанный MSIX (`.\packaging\pack.ps1`) с возможностью `userNotificationListener`:
+Обычная версия EXE хранит до 100 событий оболочки в памяти и открывает центр уведомлений Windows (`Win+N`). Для чтения и пересылки реальных уведомлений сторонних приложений в баннеры LunariaShell доступен [неподписанный MSIX](https://github.com/Drkalkylwhite/LunariaShell/releases/download/v0.7.0/LunariaShell-0.7.0-windows-x64-unsigned.msix) с возможностью `userNotificationListener`:
 
 ```powershell
-Add-AppxPackage -Path (Resolve-Path .\build\CaelestiaWin.msix).Path -AllowUnsigned
+Add-AppxPackage -Path (Resolve-Path .\LunariaShell-0.7.0-windows-x64-unsigned.msix).Path -AllowUnsigned
 ```
 
 ## Сборка
