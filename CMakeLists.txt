@@ -8,7 +8,7 @@ target_link_libraries(CaelestiaOnly PRIVATE user32 shell32)
 set_property(TARGET CaelestiaOnly PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 qt_add_executable(CaelestiaWin WIN32 src/main.cpp src/Radios.h src/Radios.cpp src/Desktop.cpp src/Desktop.h src/Services.h src/Services.cpp src/Media.cpp
     src/Telemetry.cpp src/Telemetry.h src/Spectrum.cpp src/Spectrum.h src/Capture.cpp src/Capture.h
-    src/Taskbar.cpp src/Taskbar.h src/Tray.cpp src/Tray.h src/Inbox.cpp src/Inbox.h src/Tiling.cpp src/Tiling.h
+    src/Taskbar.cpp src/Taskbar.h src/Tray.cpp src/Tray.h src/Inbox.cpp src/Inbox.h src/Tiling.cpp src/Tiling.h src/WinKeys.cpp src/WinKeys.h src/AppPaths.h
     vendor/material/cpp/utils/utils.cc vendor/material/cpp/cam/cam.cc
     vendor/material/cpp/cam/hct.cc vendor/material/cpp/cam/hct_solver.cc
     vendor/material/cpp/cam/viewing_conditions.cc)

@@ -1,6 +1,7 @@
 #include "Desktop.h"
 #include "Capture.h"
 #include "Spectrum.h"
+#include "WinKeys.h"
 #include <QClipboard>
 #include <QCursor>
 #include <QScreen>
@@ -24,6 +25,8 @@
 #include <QDesktopServices>
 #include <dwmapi.h>
 #include <shobjidl.h>
+#include <shlobj.h>
+#include <knownfolders.h>
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
 #include <wrl/client.h>
@@ -326,18 +329,11 @@ Desktop::Desktop(bool preview) : tiling(preview || QCoreApplication::arguments()
             if (!fav.isEmpty()) favoritePaths.insert(fav);
         if (clipEnabled && clipPersist) loadClipboard();
 
-        for (const auto &folder : QStandardPaths::standardLocations(QStandardPaths::ApplicationsLocation)) {
-            QDirIterator it(folder, {"*.lnk"}, QDir::Files, QDirIterator::Subdirectories);
-            while (it.hasNext()) {
-                it.next();
-                const auto name = it.fileInfo().completeBaseName();
-                if (!name.contains("uninstall", Qt::CaseInsensitive) && !name.startsWith("Удалить"))
-                    apps.append({name, it.filePath()});
-            }
-        }
-        std::sort(apps.begin(), apps.end(), [](const App &a, const App &b) {
-            return a.name.localeAwareCompare(b.name) < 0;
-        });
+        // Shortcuts are indexed immediately; the full list (including Microsoft Store / UWP apps from
+        // shell:AppsFolder) is built in the background and swapped in when ready.
+        applyApps(scanApps(false));
+        connect(&appScan, &QFutureWatcher<QList<App>>::finished, this, [this] { applyApps(appScan.result()); });
+        reloadApps(true);
         if (auto *clip = QGuiApplication::clipboard())
             connect(clip, &QClipboard::dataChanged, this, &Desktop::onClipboardDataChanged);
     } else {
@@ -345,6 +341,7 @@ Desktop::Desktop(bool preview) : tiling(preview || QCoreApplication::arguments()
         current = 1;
         activeTitle = entries[current].toString();
         for (const auto &entry : entries) apps.append({entry.toString(), {}});
+        pathStore->set(shortcuts());
         clipHistory = {
             QVariantMap{{"text", "https://github.com/Drkalkylwhite/LunariaShell"}, {"time", "12:04"}},
             QVariantMap{{"text", "cmake --build build"}, {"time", "11:52"}}
@@ -375,7 +372,116 @@ Desktop::Desktop(bool preview) : tiling(preview || QCoreApplication::arguments()
     }
 }
 
-Desktop::~Desktop() { release(); }
+Desktop::~Desktop() {
+    appScan.waitForFinished();
+    release();
+}
+
+QList<Desktop::App> Desktop::scanApps(bool includeAppsFolder) {
+    QList<App> out;
+    QSet<QString> seen;
+    auto add = [&](const QString &rawName, const QString &path) {
+        const auto name = rawName.trimmed();
+        const auto key = name.toLower();
+        if (name.isEmpty() || path.isEmpty() || seen.contains(key)) return;
+        if (key.contains("uninstall") || name.startsWith("Удалить") || name.startsWith("Удаление")) return;
+        seen.insert(key);
+        out.append({name, path});
+    };
+    const QStringList patterns{"*.lnk", "*.url", "*.appref-ms"};
+    // Start menu (all users + current user), searched recursively.
+    for (const auto &folder : QStandardPaths::standardLocations(QStandardPaths::ApplicationsLocation)) {
+        QDirIterator it(folder, patterns, QDir::Files, QDirIterator::Subdirectories);
+        while (it.hasNext()) {
+            it.next();
+            add(it.fileInfo().completeBaseName(), it.filePath());
+        }
+    }
+    // Desktop shortcuts (current user + public desktop).
+    QStringList desktops = QStandardPaths::standardLocations(QStandardPaths::DesktopLocation);
+    PWSTR publicDesktop = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_PublicDesktop, 0, nullptr, &publicDesktop)) && publicDesktop)
+        desktops << QString::fromWCharArray(publicDesktop);
+    CoTaskMemFree(publicDesktop);
+    for (const auto &folder : std::as_const(desktops)) {
+        QDirIterator it(folder, patterns, QDir::Files);
+        while (it.hasNext()) {
+            it.next();
+            add(it.fileInfo().completeBaseName(), it.filePath());
+        }
+    }
+    // Every installed app known to the shell, including Store/UWP apps that have no .lnk file
+    // (Settings, Calculator, Photos, Terminal, ...). Launched through shell:AppsFolder\<AppUserModelID>.
+    if (includeAppsFolder) {
+        const HRESULT com = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        {
+            ComPtr<IShellItem> folder;
+            ComPtr<IEnumShellItems> items;
+            if (SUCCEEDED(SHGetKnownFolderItem(FOLDERID_AppsFolder, KF_FLAG_DEFAULT, nullptr, IID_PPV_ARGS(&folder))) &&
+                SUCCEEDED(folder->BindToHandler(nullptr, BHID_EnumItems, IID_PPV_ARGS(&items)))) {
+                for (;;) {
+                    ComPtr<IShellItem> item;
+                    ULONG fetched = 0;
+                    if (items->Next(1, &item, &fetched) != S_OK || !fetched) break;
+                    PWSTR display = nullptr, parse = nullptr;
+                    if (SUCCEEDED(item->GetDisplayName(SIGDN_NORMALDISPLAY, &display)) && display &&
+                        SUCCEEDED(item->GetDisplayName(SIGDN_PARENTRELATIVEPARSING, &parse)) && parse)
+                        add(QString::fromWCharArray(display), QStringLiteral("shell:AppsFolder\\") + QString::fromWCharArray(parse));
+                    CoTaskMemFree(display);
+                    CoTaskMemFree(parse);
+                }
+            }
+        }
+        if (SUCCEEDED(com)) CoUninitialize();
+    }
+    std::sort(out.begin(), out.end(), [](const App &a, const App &b) {
+        return a.name.localeAwareCompare(b.name) < 0;
+    });
+    return out;
+}
+
+void Desktop::applyApps(QList<App> next) {
+    bool same = next.size() == apps.size();
+    for (int i = 0; same && i < next.size(); ++i)
+        same = next[i].name == apps[i].name && next[i].path == apps[i].path;
+    if (same) return;
+    apps = std::move(next);
+    pathStore->set(shortcuts());
+    ++appsRev;
+    emit appsChanged();
+}
+
+void Desktop::reloadApps(bool force) {
+    if (demo || appScan.isRunning()) return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (!force && now - lastAppScan < 20000) return;
+    lastAppScan = now;
+    appScan.setFuture(QtConcurrent::run([] { return scanApps(true); }));
+}
+
+bool Desktop::foregroundFullscreen() const {
+    if (demo) return false;
+    QUERY_USER_NOTIFICATION_STATE state = QUNS_ACCEPTS_NOTIFICATIONS;
+    if (SUCCEEDED(SHQueryUserNotificationState(&state)) &&
+        (state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_BUSY))
+        return true;
+    const HWND window = GetForegroundWindow();
+    if (!window || window == GetShellWindow() || !IsWindowVisible(window) || IsIconic(window)) return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(window, &pid);
+    if (pid == GetCurrentProcessId()) return false;
+    wchar_t cls[64]{};
+    GetClassNameW(window, cls, 64);
+    if (!wcscmp(cls, L"WorkerW") || !wcscmp(cls, L"Progman") || !wcscmp(cls, L"Shell_TrayWnd") ||
+        !wcscmp(cls, L"Shell_SecondaryTrayWnd")) return false;
+    RECT rect{};
+    MONITORINFO mi{sizeof(mi)};
+    if (!GetWindowRect(window, &rect) || !GetMonitorInfoW(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST), &mi))
+        return false;
+    return !(GetWindowLongPtrW(window, GWL_STYLE) & WS_CAPTION) &&
+           rect.left <= mi.rcMonitor.left && rect.top <= mi.rcMonitor.top &&
+           rect.right >= mi.rcMonitor.right && rect.bottom >= mi.rcMonitor.bottom;
+}
 
 void Desktop::setBarPosition(const QString &pos) {
     if (!QStringList{"left","right","top","bottom"}.contains(pos) || barEdge == pos) return;
@@ -1219,7 +1325,18 @@ void Desktop::focusPanel(QQuickWindow *window) const {
     if (demo || !window) return;
     if (auto hwnd = reinterpret_cast<HWND>(window->winId())) {
         ShowWindow(hwnd, SW_SHOW);
+        // A low-level keyboard hook (Win key remapping) is not a window message, so Windows may refuse a
+        // plain SetForegroundWindow. Attaching to the current foreground thread makes the focus (and
+        // therefore the search field) reliable on whichever monitor the cursor is on.
+        const HWND foreground = GetForegroundWindow();
+        const DWORD foregroundThread = foreground ? GetWindowThreadProcessId(foreground, nullptr) : 0;
+        const DWORD thisThread = GetCurrentThreadId();
+        const bool attached = foregroundThread && foregroundThread != thisThread &&
+                              AttachThreadInput(thisThread, foregroundThread, TRUE);
+        BringWindowToTop(hwnd);
         SetForegroundWindow(hwnd);
+        SetActiveWindow(hwnd);
+        if (attached) AttachThreadInput(thisThread, foregroundThread, FALSE);
     }
 }
 
@@ -1254,12 +1371,21 @@ bool Desktop::test() {
     bridge.data.hWnd = nullptr;
     const QStringList expected{"apps", "notifications", "dash", "session", "dock"};
     if (pinHash("1234") == pinHash("4321") || pinHash("1234").size() != 64) return false;
-    return received == expected && Telemetry::test() && Spectrum::test() && Capture::test();
+    const auto quick = scanApps(false);
+    const auto full = scanApps(true);
+    qInfo() << "App index" << "shortcuts" << quick.size() << "with AppsFolder" << full.size();
+    if (full.size() < quick.size()) return false;
+    return received == expected && WinKeys::test() && Telemetry::test() && Spectrum::test() && Capture::test();
 }
 
 bool Desktop::launch(int index) {
-    return !demo && index >= 0 && index < apps.size() &&
-           QDesktopServices::openUrl(QUrl::fromLocalFile(apps[index].path));
+    if (demo || index < 0 || index >= apps.size()) return false;
+    const auto &path = apps[index].path;
+    if (path.startsWith("shell:", Qt::CaseInsensitive)) {
+        const auto target = path.toStdWString();
+        return reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", target.c_str(), nullptr, nullptr, SW_SHOWNORMAL)) > 32;
+    }
+    return QDesktopServices::openUrl(QUrl::fromLocalFile(path));
 }
 
 void Desktop::settings(const QString &page) {

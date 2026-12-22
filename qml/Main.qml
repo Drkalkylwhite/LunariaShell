@@ -162,7 +162,7 @@ Window {
         systemBridge.focusPanel(panel)
         panel.requestActivate()
         sheet.restart()
-        if (name === "apps") launcher.reset()
+        if (name === "apps") { launcher.reset(); Qt.callLater(() => launcher.reset()) }
     }
     function openByHover(name) {
         if (locked || services.state.gameMode || closing.running || (panel.visible && (!panel.hoveredOpen || panel.page === name))) return

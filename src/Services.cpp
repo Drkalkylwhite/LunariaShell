@@ -18,6 +18,8 @@
 #include <windows.h>
 #include <commdlg.h>
 #include <shellapi.h>
+#include <shobjidl.h>
+#include <shlobj.h>
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
 #include <wrl/client.h>
@@ -196,6 +198,22 @@ QVariantList parseLrcText(const QString &raw, bool &syncedOut) {
     }
     return lines;
 }
+QImage imageFromAlphaBitmap(HBITMAP bmp) {
+    BITMAP bm{};
+    if (!GetObjectW(bmp, sizeof(bm), &bm) || bm.bmWidth <= 0 || bm.bmHeight <= 0) return {};
+    BITMAPINFO info{};
+    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    info.bmiHeader.biWidth = bm.bmWidth;
+    info.bmiHeader.biHeight = -bm.bmHeight;          // top-down
+    info.bmiHeader.biPlanes = 1;
+    info.bmiHeader.biBitCount = 32;
+    info.bmiHeader.biCompression = BI_RGB;
+    QImage img(bm.bmWidth, bm.bmHeight, QImage::Format_ARGB32_Premultiplied);
+    HDC dc = GetDC(nullptr);
+    const int rows = GetDIBits(dc, bmp, 0, UINT(bm.bmHeight), img.bits(), &info, DIB_RGB_COLORS);
+    ReleaseDC(nullptr, dc);
+    return rows == bm.bmHeight ? img : QImage();
+}
 }
 
 QImage Icons::requestImage(const QString &id, QSize *size, const QSize &) {
@@ -209,8 +227,25 @@ QImage Icons::requestImage(const QString &id, QSize *size, const QSize &) {
             if (icon) image = QImage::fromHICON(icon);
         }
     } else if (id.startsWith("app/")) {
-        const auto path = paths.value(id.mid(4).toInt());
-        if (!path.isEmpty()) {
+        const auto path = paths ? paths->at(id.mid(4).toInt()) : QString();
+        if (path.startsWith("shell:", Qt::CaseInsensitive)) {
+            // Store / UWP apps and other shell:AppsFolder entries have no file to extract an icon from.
+            const HRESULT com = CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);
+            IShellItem *item = nullptr;
+            if (SUCCEEDED(SHCreateItemFromParsingName(reinterpret_cast<LPCWSTR>(path.utf16()),nullptr,IID_PPV_ARGS(&item))) && item) {
+                IShellItemImageFactory *factory = nullptr;
+                if (SUCCEEDED(item->QueryInterface(IID_PPV_ARGS(&factory))) && factory) {
+                    HBITMAP bmp = nullptr;
+                    if (SUCCEEDED(factory->GetImage(SIZE{64,64},SIIGBF_ICONONLY|SIIGBF_BIGGERSIZEOK,&bmp)) && bmp) {
+                        image = imageFromAlphaBitmap(bmp);
+                        DeleteObject(bmp);
+                    }
+                    factory->Release();
+                }
+                item->Release();
+            }
+            if (SUCCEEDED(com)) CoUninitialize();
+        } else if (!path.isEmpty()) {
             const HRESULT com = CoInitializeEx(nullptr,COINIT_MULTITHREADED);
             SHFILEINFOW info{};
             if (SHGetFileInfoW(reinterpret_cast<LPCWSTR>(path.utf16()),0,&info,sizeof(info),

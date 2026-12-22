@@ -5,6 +5,7 @@
 #include "Tray.h"
 #include "Taskbar.h"
 #include "Inbox.h"
+#include "WinKeys.h"
 #include <QGuiApplication>
 #include <QFontDatabase>
 #include <QQmlApplicationEngine>
@@ -21,6 +22,7 @@
 
 namespace {
 LONG WINAPI crashRestoreFilter(EXCEPTION_POINTERS *) {
+    WinKeys::emergencyStop();   // stop swallowing Win shortcuts immediately (hook dies with the process)
     if (HANDLE stop = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\CaelestiaWin.RestoreTaskbar")) {
         SetEvent(stop);
         CloseHandle(stop);
@@ -43,7 +45,7 @@ int main(int argc, char **argv) {
     const bool preview = args.contains("--preview");
     const bool smoke = args.contains("--smoke");
     QSharedMemory instance("CaelestiaWin-v1");
-    if (!preview && !args.contains("--package-assets") && !args.contains("--radio-test") && !args.contains("--layout-test") && !args.contains("--tray-test") && !instance.create(1)) return 2;
+    if (!preview && !args.contains("--package-assets") && !args.contains("--radio-test") && !args.contains("--layout-test") && !args.contains("--tray-test") && !args.contains("--winkeys-test") && !instance.create(1)) return 2;
     const auto folder = QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation);
     QDir().mkpath(folder);
     static QFile log(folder + "/shell.log");
@@ -110,10 +112,22 @@ int main(int argc, char **argv) {
         QTimer::singleShot(10000,&app,[&]{app.exit(15);});
         return app.exec();
     }
+    if (args.contains("--winkeys-test")) {
+        const int code = WinKeys::liveTest();
+        qInfo() << "Win key hook live test exit code" << code;
+        return code;
+    }
     Taskbar taskbar(preview || smoke);
     Desktop desktop(preview);
     Services services(preview);
     Capture capture(preview);
+
+    // Win-key remapping: the low-level hook is only installed on a real desktop session.
+    WinKeys winKeys(preview || smoke);
+    winKeys.setFullscreenProbe([&desktop] { return desktop.foregroundFullscreen(); });
+    QObject::connect(&winKeys, &WinKeys::triggered, &desktop, &Desktop::toggle);
+    QObject::connect(&app, &QCoreApplication::aboutToQuit, &winKeys, &WinKeys::stop);
+    if (!preview && !smoke && !args.contains("--no-winkeys") && winKeys.enabled()) winKeys.start();
 
     // Sync state changes from Services to Desktop (bar position, Game Mode, clipboard privacy)
     auto syncServiceState = [&] {
@@ -133,7 +147,7 @@ int main(int argc, char **argv) {
             qmlWarnings += int(warnings.size());
         });
     }
-    engine.addImageProvider("windows",new Icons(desktop.shortcuts()));
+    engine.addImageProvider("windows",new Icons(desktop.appPaths()));
     engine.addImageProvider("capture",new CaptureProvider(&capture));
     engine.rootContext()->setContextProperty("radios",&radios);
     engine.rootContext()->setContextProperty("taskbar",&taskbar);
@@ -142,6 +156,7 @@ int main(int argc, char **argv) {
     engine.rootContext()->setContextProperty("captureBridge", &capture);
     engine.rootContext()->setContextProperty("tiler", &desktop.tiling);
     engine.rootContext()->setContextProperty("trayBridge", &tray);
+    engine.rootContext()->setContextProperty("winKeys", &winKeys);
     engine.rootContext()->setContextProperty("inbox", &inbox);
     engine.rootContext()->setContextProperty("symbolFamily", symbols);
     engine.load(QUrl("qrc:/qml/Main.qml"));

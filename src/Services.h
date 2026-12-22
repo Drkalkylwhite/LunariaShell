@@ -1,5 +1,7 @@
 #pragma once
 #include "Spectrum.h"
+#include "AppPaths.h"
+#include <memory>
 #include <QObject>
 #include <QVariantMap>
 #include <QNetworkAccessManager>
@@ -10,10 +12,10 @@
 
 class Icons : public QQuickImageProvider {
 public:
-    explicit Icons(QStringList paths) : QQuickImageProvider(QQuickImageProvider::Image), paths(std::move(paths)) {}
+    explicit Icons(std::shared_ptr<AppPaths> paths) : QQuickImageProvider(QQuickImageProvider::Image), paths(std::move(paths)) {}
     QImage requestImage(const QString &, QSize *, const QSize &) override;
 private:
-    const QStringList paths;
+    const std::shared_ptr<AppPaths> paths;
 };
 
 class Services final : public QObject {

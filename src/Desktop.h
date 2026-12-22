@@ -2,6 +2,8 @@
 #include <QObject>
 #include "Telemetry.h"
 #include "Tiling.h"
+#include "AppPaths.h"
+#include <memory>
 #include <QAbstractNativeEventFilter>
 #include <QQuickWindow>
 #include <QTimer>
@@ -26,6 +28,7 @@ class Desktop final : public QObject, public QAbstractNativeEventFilter {
     Q_PROPERTY(QVariantList bindings MEMBER bindings NOTIFY bindingsChanged)
     Q_PROPERTY(bool startup READ startup NOTIFY bindingsChanged)
     Q_PROPERTY(bool preview READ preview CONSTANT)
+    Q_PROPERTY(int appsRevision READ appsRevision NOTIFY appsChanged)
 public:
     explicit Desktop(bool preview);
     ~Desktop() override;
@@ -68,6 +71,11 @@ public:
     Q_INVOKABLE void moveSlot(int index, int delta) { tiling.moveSlot(handles.value(index), delta); }
     Q_INVOKABLE void activate(int index);
     QStringList shortcuts() const;
+    std::shared_ptr<AppPaths> appPaths() const { return pathStore; }
+    int appsRevision() const { return appsRev; }
+    Q_INVOKABLE void reloadApps(bool force = false);
+    // True when a fullscreen / exclusive-mode application owns the foreground (games, video).
+    bool foregroundFullscreen() const;
     Q_INVOKABLE QVariantList search(const QString &query) const;
     Q_INVOKABLE QVariantList searchFiles(const QString &query) const;
     Q_INVOKABLE QVariantList searchEmoji(const QString &query) const;
@@ -101,6 +109,7 @@ signals:
     void audioAppsChanged();
     void clipboardChanged();
     void favoritesChanged();
+    void appsChanged();
     void pinChanged();
     void explorerRestarted();
     void shortcutConflict();
@@ -145,6 +154,12 @@ private:
     bool full = false;
     struct App { QString name, path; };
     QList<App> apps;
+    static QList<App> scanApps(bool includeAppsFolder);
+    void applyApps(QList<App> next);
+    std::shared_ptr<AppPaths> pathStore = std::make_shared<AppPaths>();
+    QFutureWatcher<QList<App>> appScan;
+    qint64 lastAppScan = 0;
+    int appsRev = 0;
     QVariantList entries;
     QString activeTitle;
     int current = -1;

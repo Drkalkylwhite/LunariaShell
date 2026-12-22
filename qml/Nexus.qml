@@ -6,7 +6,7 @@ Item {
     property int current: 0
     property int recording: -1
     onRecordingChanged:systemBridge.captureShortcut(recording>=0)
-    Component.onDestruction:if(recording>=0) systemBridge.captureShortcut(false)
+    Component.onDestruction: { if(recording>=0) systemBridge.captureShortcut(false); winKeys.cancelCapture() }
     component ScrollMark: Rectangle {
         required property var view
         x:parent.width+8
@@ -25,6 +25,24 @@ Item {
             }
         }
     }
+    Connections {
+        target:winKeys
+        function onCaptureResult(text) { root.message=text }
+    }
+    component SwitchBox: Rectangle {
+        id:sw
+        property bool checked:false
+        signal flipped()
+        width:50; height:28; radius:14; color:checked ? theme.primary : theme.hover
+        Rectangle {
+            x:sw.checked ? 25:5; y:sw.checked?3:6
+            width:sw.checked?22:16; height:width; radius:width/2
+            color:sw.checked?theme.bg:theme.dim
+            Behavior on x { Motion { kind:Motion.Standard; factor:0.55 } }
+            Behavior on width { Motion { kind:Motion.Fast } }
+        }
+        MouseArea { anchors.fill:parent; cursorShape:Qt.PointingHandCursor; onClicked:sw.flipped() }
+    }
     property string message: ""
     readonly property var titles: ["Оформление", "Wi-Fi", "Bluetooth", "Горячие клавиши", "Мониторы", "Система"]
     readonly property var symbols: ["palette","wifi","bluetooth","keyboard","desktop_windows","tune"]
@@ -32,6 +50,7 @@ Item {
     readonly property int navWidth: Math.min(280,Math.round(width*0.29))
     function select(i) {
         recording=-1
+        winKeys.cancelCapture()
         message=""
         search.clear()
         const previous=current
@@ -41,7 +60,7 @@ Item {
         slide.restart()
         fade.restart()
     }
-    onVisibleChanged: if (!visible) { recording=-1; message=""; search.clear() }
+    onVisibleChanged: if (!visible) { recording=-1; winKeys.cancelCapture(); message=""; search.clear() }
 
     Rectangle {
         x:16; y:18; width:root.navWidth-28; height:48; radius:24; color:theme.card
@@ -264,25 +283,70 @@ Item {
                     text:root.message || (root.recording<0 ? "Нажмите на сочетание, чтобы изменить его" : "Введите сочетание · Esc для отмены")
                 }
                 ScrollMark {view:bindingList}
-                ListView {
+                Flickable {
                     id:bindingList
-                    y:36; width:parent.width; height:parent.height-y; clip:true; spacing:6
-                    model:systemBridge.bindings
-                    delegate: Rectangle {
-                        id:binding
-                        required property int index
-                        required property var modelData
-                        width:ListView.view.width; height:52; radius:18; color:theme.bg
-                        Label { x:18; width:parent.width-245; height:52; text:binding.modelData.name; color:binding.modelData.conflict?theme.danger:theme.text }
-                        Action {
-                            chosen:binding.index===root.recording
-                            width:166; x:parent.width-224; y:7; base:theme.hover
-                            caption:chosen?"Нажмите клавиши":binding.modelData.label
-                            onClicked:{root.message="";root.recording=binding.index;keys.forceActiveFocus()}
+                    y:36; width:parent.width; height:parent.height-y; clip:true
+                    contentHeight:keysCol.implicitHeight; boundsBehavior:Flickable.StopAtBounds
+                    onVisibleChanged:if (visible) contentY=0
+                    Column {
+                        id:keysCol
+                        width:bindingList.width; spacing:6
+                        Rectangle {
+                            width:parent.width; height:52; radius:18; color:theme.bg
+                            Icon { x:18; anchors.verticalCenter:parent.verticalCenter; text:"keyboard_command_key"; color:theme.secondary }
+                            Label { x:56; width:parent.width-136; height:parent.height; text:"Клавиша Win: сочетания Lunaria вместо стандартных"; font.weight:Font.DemiBold }
+                            SwitchBox { x:parent.width-68; y:12; checked:winKeys.enabled; onFlipped:winKeys.enabled=!winKeys.enabled }
                         }
-                        Action {
-                            x:parent.width-48; y:7; glyph:"restart_alt"; hint:"Вернуть по умолчанию"
-                            onClicked:{root.recording=-1; root.message=systemBridge.bindKey(binding.index,0,0)}
+                        Rectangle {
+                            width:parent.width; height:52; radius:18; color:theme.bg; opacity:winKeys.enabled?1:0.5
+                            Icon { x:18; anchors.verticalCenter:parent.verticalCenter; text:"fullscreen"; color:theme.secondary }
+                            Label { x:56; width:parent.width-136; height:parent.height; text:"Не перехватывать в полноэкранных играх и приложениях" }
+                            SwitchBox { x:parent.width-68; y:12; checked:winKeys.fullscreenPassthrough; onFlipped:winKeys.fullscreenPassthrough=!winKeys.fullscreenPassthrough }
+                        }
+                        Repeater {
+                            model:winKeys.rules
+                            Rectangle {
+                                id:winRow
+                                required property var modelData
+                                width:keysCol.width; height:52; radius:18; color:theme.bg; opacity:winKeys.enabled?1:0.5
+                                Label { x:18; width:parent.width-320; height:52; text:winRow.modelData.name; color:winRow.modelData.enabled?theme.text:theme.dim; elide:Text.ElideRight }
+                                SwitchBox { x:parent.width-292; y:12; checked:winRow.modelData.enabled; onFlipped:winKeys.setRuleEnabled(winRow.modelData.id,!winRow.modelData.enabled) }
+                                Action {
+                                    chosen:winRow.modelData.capturing
+                                    width:166; x:parent.width-224; y:7; base:theme.hover
+                                    caption:chosen?"Нажмите Win+…":winRow.modelData.label
+                                    onClicked:{root.message="";root.recording=-1;winKeys.beginCapture(winRow.modelData.id)}
+                                }
+                                Action {
+                                    x:parent.width-48; y:7; glyph:"restart_alt"; hint:"Вернуть по умолчанию"
+                                    onClicked:root.message=winKeys.resetRule(winRow.modelData.id)
+                                }
+                            }
+                        }
+                        Label {
+                            width:parent.width; wrapMode:Text.WordWrap; color:theme.dim; font.pixelSize:12
+                            text:"Win+L, Win+E, Win+D, Win+R, Win+X, Win+I и Ctrl+Alt+Del всегда работают как в Windows. Нажмите кнопку сочетания, затем нужное сочетание Win+клавиша (или просто Win)."
+                        }
+                        Label { width:parent.width; topPadding:6; color:theme.dim; font.pixelSize:12; text:"Сочетания Lunaria (Ctrl+Alt+…)" }
+                        Repeater {
+                            model:systemBridge.bindings
+                            Rectangle {
+                                id:binding
+                                required property int index
+                                required property var modelData
+                                width:keysCol.width; height:52; radius:18; color:theme.bg
+                                Label { x:18; width:parent.width-245; height:52; text:binding.modelData.name; color:binding.modelData.conflict?theme.danger:theme.text }
+                                Action {
+                                    chosen:binding.index===root.recording
+                                    width:166; x:parent.width-224; y:7; base:theme.hover
+                                    caption:chosen?"Нажмите клавиши":binding.modelData.label
+                                    onClicked:{root.message="";winKeys.cancelCapture();root.recording=binding.index;keys.forceActiveFocus()}
+                                }
+                                Action {
+                                    x:parent.width-48; y:7; glyph:"restart_alt"; hint:"Вернуть по умолчанию"
+                                    onClicked:{root.recording=-1; root.message=systemBridge.bindKey(binding.index,0,0)}
+                                }
+                            }
                         }
                     }
                 }

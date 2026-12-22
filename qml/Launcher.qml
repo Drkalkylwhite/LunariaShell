@@ -50,7 +50,7 @@ Item {
     ]
 
     readonly property var results: {
-        const _rev = root.favRev
+        const _rev = root.favRev + systemBridge.appsRevision
         if (wallMode) return []
         if (themeMode) {
             const sub = rawQuery.replace(/^>\s*(тема|scheme)\s*/i, "").trim().toLowerCase()
@@ -98,6 +98,7 @@ Item {
     }
 
     function reset() {
+        systemBridge.reloadApps(false)
         query.clear()
         list.currentIndex = 0
         list.positionViewAtBeginning()
