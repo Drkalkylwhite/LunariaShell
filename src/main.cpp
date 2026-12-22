@@ -14,6 +14,7 @@
 #include <QStandardPaths>
 #include <QSharedMemory>
 #include <QIcon>
+#include <QMouseEvent>
 #include <objbase.h>
 
 int main(int argc, char **argv) {
@@ -107,6 +108,14 @@ int main(int argc, char **argv) {
         if (smoke && services.currentDesktop() < 0) return 12;
         auto sequence = QStringList{"dash", "music", "resources", "weather", "apps", "audio", "session", "utilities", "windows","controls","style","dock","notifications","tray"};
         auto test = new QTimer(&app);
+        if (preview) {
+            desktop.refreshAudio();
+            if (desktop.selectOutput("missing") || !desktop.selectOutput("demo-2") ||
+                !desktop.audioDevices().last().toMap()["active"].toBool()) return 19;
+            desktop.toggleMic();
+            if (!desktop.stats()["micMuted"].toBool()) return 19;
+            desktop.toggleMic();
+        }
         QObject::connect(test, &QTimer::timeout, &app, [&, sequence, panel, test, attempts = 0, step = 0]() mutable {
             if (step > 0) {
                 if (!panel->isVisible()) return app.exit(8);
@@ -138,24 +147,70 @@ int main(int argc, char **argv) {
             }
             if (step == sequence.size()) {
                 test->stop();
-                if (preview) {
-                    if (auto lockWin = bar->findChild<QQuickWindow *>("lockScreen")) {
-                        bar->setProperty("locked", true);
-                        QTimer::singleShot(180, &app, [&, lockWin] {
-                            lockWin->grabWindow().save("lock.png");
-                            bar->setProperty("locked", false);
-                            resizeFrames = panel->property("resizeSteps").toInt();
-                            qInfo() << "Dashboard resize steps" << resizeFrames << "QML warnings" << qmlWarnings;
-                            app.exit(qmlWarnings ? 18 : 0);
-                        });
+                panel->hide();
+                if (smoke) {
+                    auto edges = QStringList{"dash", "session", "utilities", "dock"};
+                    auto check = new QTimer(&app);
+                    check->setInterval(100);
+                    QObject::connect(check, &QTimer::timeout, &app, [&, panel, edges, index=0, ticks=0]() mutable {
+                        if (index == edges.size()) {
+                            qInfo() << "Hover checks complete. QML warnings" << qmlWarnings;
+                            return app.exit(qmlWarnings ? 18 : 0);
+                        }
+                        auto name = edges[index];
+                        auto sensor = bar->findChild<QQuickWindow *>("edge-" + name);
+                        if (!sensor) return app.exit(20);
+                        if (!ticks) {
+                            if (!sensor->isVisible()) {
+                                qInfo() << "Disabled sensor" << name;
+                                if (name != "dock") return app.exit(20);
+                                ++index;
+                                return;
+                            }
+                            QPointF pt(sensor->width()/2., sensor->height()/2.);
+                            QMouseEvent move(QEvent::MouseMove, pt, sensor->mapToGlobal(pt),
+                                             Qt::NoButton, Qt::NoButton, Qt::NoModifier);
+                            QCoreApplication::sendEvent(sensor, &move);
+                        }
+                        ++ticks;
+                        if (panel->isVisible() && panel->property("opened").toBool()) {
+                            qInfo() << "Hover" << name << panel->geometry();
+                            if (panel->property("page").toString() != name ||
+                                panel->property("visiblePages").toInt() != 1 || sensor->isVisible()) return app.exit(21);
+                            panel->hide();
+                            ticks = 0;
+                            ++index;
+                        } else if (ticks > 24) {
+                            qWarning() << "Hover timeout" << name;
+                            return app.exit(22);
+                        }
+                    });
+                    check->start();
+                    return;
+                }
+                auto lockWin = bar->findChild<QQuickWindow *>("lockScreen");
+                if (!lockWin) return app.exit(6);
+                bar->setProperty("locked", true);
+                auto waitForLock = new QTimer(&app);
+                QObject::connect(waitForLock, &QTimer::timeout, &app, [&, lockWin, panel, tries=0]() mutable {
+                    if (!lockWin->property("opened").toBool()) {
+                        if (++tries > 80) app.exit(11);
                         return;
                     }
-                }
-                resizeFrames = panel->property("resizeSteps").toInt();
-                qInfo() << "Dashboard resize steps" << resizeFrames << "QML warnings" << qmlWarnings;
-                return app.exit(qmlWarnings ? 18 : 0);
+                    if (!lockWin->grabWindow().save("lock.png")) return app.exit(9);
+                    bar->setProperty("locked", false);
+                    resizeFrames = panel->property("resizeSteps").toInt();
+                    qInfo() << "Dashboard resize steps" << resizeFrames << "QML warnings" << qmlWarnings;
+                    app.exit(qmlWarnings ? 18 : 0);
+                });
+                waitForLock->start(100);
+                return;
             }
             emit desktop.toggle(sequence[step++]);
+            if (preview && sequence[step-1] == "audio") {
+                auto audio = panel->findChild<QObject *>("audioPanel");
+                if (!audio || !audio->setProperty("expanded", true)) return app.exit(19);
+            }
         });
         test->start(400);
     }

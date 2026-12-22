@@ -27,14 +27,14 @@ bool invoke(IUIAutomationElement *item) {
            command && SUCCEEDED(command->Invoke());
 }
 
-QList<Element> buttons(IUIAutomation *uia, HWND host) {
+QList<Element> readButtons(IUIAutomation *uia, HWND host) {
     QList<Element> out;
     Element root;
     ComPtr<IUIAutomationCondition> match;
     ComPtr<IUIAutomationElementArray> found;
     VARIANT type{};
     type.vt=VT_I4; type.lVal=UIA_ButtonControlTypeId;
-    if (!host || !IsWindowVisible(host) || FAILED(uia->ElementFromHandle(host,&root)) || !root ||
+    if (!host || FAILED(uia->ElementFromHandle(host,&root)) || !root ||
         FAILED(uia->CreatePropertyCondition(UIA_ControlTypePropertyId,type,&match)) ||
         FAILED(root->FindAll(TreeScope_Descendants,match.Get(),&found)) || !found) return out;
     int count=0;
@@ -46,6 +46,21 @@ QList<Element> buttons(IUIAutomation *uia, HWND host) {
         if (id=="NotifyItemIcon" || id=="SystemTrayIcon") out << item;
     }
     return out;
+}
+
+QList<Element> buttons(IUIAutomation *uia, HWND host) {
+    if (!host || !IsWindowVisible(host)) return {};
+    auto result = readButtons(uia, host);
+    // Explorer can expose the XAML island as a separate UIA root on Windows 11.
+    // Keep host for hit tests and use the bridge only for enumeration.
+    if (result.isEmpty()) {
+        HWND child = nullptr;
+        while ((child = FindWindowExW(host, child, L"Windows.UI.Composition.DesktopWindowContentBridge", nullptr))) {
+            result = readButtons(uia, child);
+            if (!result.isEmpty()) break;
+        }
+    }
+    return result;
 }
 
 HWND overflowWindow() {

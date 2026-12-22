@@ -17,7 +17,7 @@ target_include_directories(CaelestiaWin PRIVATE vendor/material)
 set_property(TARGET CaelestiaWin PROPERTY QT_QML_MODULE_NO_IMPORT_SCAN TRUE)
 target_compile_definitions(CaelestiaWin PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_compile_options(CaelestiaWin PRIVATE /utf-8 /W4)
-target_link_libraries(CaelestiaWin PRIVATE Qt6::Quick Qt6::Svg Qt6::Network Qt6::Concurrent windowsapp oleaut32 gdi32 comdlg32 advapi32 shell32 user32 ole32 dwmapi iphlpapi dxgi pdh dxva2)
+target_link_libraries(CaelestiaWin PRIVATE Qt6::Quick Qt6::Svg Qt6::Network Qt6::Concurrent windowsapp oleaut32 gdi32 comdlg32 advapi32 shell32 user32 ole32 dwmapi iphlpapi dxgi pdh dxva2 wbemuuid)
 qt_add_resources(CaelestiaWin fonts PREFIX "/" FILES
     assets/Sans.ttf assets/MaterialSymbolsRounded.ttf assets/logo.svg)
 qt_add_resources(CaelestiaWin ui PREFIX "/" FILES

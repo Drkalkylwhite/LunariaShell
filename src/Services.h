@@ -44,6 +44,7 @@ public:
     Q_INVOKABLE void play(QString command);
     Q_INVOKABLE void selectPlayer(QString id);
     Q_INVOKABLE void listen(bool enabled);
+    Q_INVOKABLE void requestLyrics();
     Q_INVOKABLE void forecast(QString city);
     Q_INVOKABLE void session(QString command);
     static bool test();
@@ -60,7 +61,6 @@ private:
     void palette();
     void update();
     void pollDesktops();
-    void fetchLyrics(const QString &title, const QString &artist);
     void request(QUrl url, bool geocode, int token);
     QSettings prefs;
     QNetworkAccessManager network;

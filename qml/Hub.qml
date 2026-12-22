@@ -44,6 +44,9 @@ Item {
     readonly property bool metering: panel.visible && panel.page === "music" && services.state.motion
     onMeteringChanged: services.listen(metering)
     property bool showLyrics: false
+    readonly property bool lyricsVisible: panel.visible && panel.page === "music" && showLyrics
+    onLyricsVisibleChanged: if (lyricsVisible) services.requestLyrics()
+    onTrackChanged: if (lyricsVisible) services.requestLyrics()
     property var history: [[],[],[]]
     property var netDownHist: Array(48).fill(0)
     property var netUpHist: Array(48).fill(0)

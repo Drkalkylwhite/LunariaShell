@@ -6,7 +6,7 @@ Item {
     property var samples: []
     readonly property var song: services.media
     readonly property real progress: song.duration > 0 ? Math.min(1, Math.max(0, song.position / song.duration)) : 0
-    readonly property bool moving: panel.visible && visible && !!song.playing && services.state.motion
+    readonly property bool moving: (panel.visible || bar.locked) && visible && !!song.playing && services.state.motion
     property real phase: 0
     NumberAnimation on phase {
         from: 0; to: 2*Math.PI; loops: Animation.Infinite; duration: 2000

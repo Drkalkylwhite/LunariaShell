@@ -136,6 +136,7 @@ Window {
     }
     Connections {
         target: systemBridge
+        function onNotice(text) { bar.addEvent(text) }
         function onToggle(page) { bar.showPage(page) }
         function onDismiss() { panel.hide() }
         function onFullscreen(active) { bar.fullscreen = active }
@@ -287,6 +288,13 @@ Window {
                     glyph: bar.speaker; hint: "Звук и микшер"; height: 34
                     onClicked: bar.showPage("audio")
                     onScrolled: delta => systemBridge.volume(bar.stats.volume + (delta > 0 ? 2 : -2))
+                }
+                Action {
+                    visible: !!bar.stats.micAvailable; height: 30
+                    glyph: bar.stats.micMuted ? "mic_off" : "mic"
+                    ink: bar.stats.micMuted ? theme.danger : theme.secondary
+                    hint: (bar.stats.micMuted ? "Включить" : "Отключить") + " микрофон (Ctrl+Alt+M)"
+                    onClicked: systemBridge.toggleMic()
                 }
                 Action { height: 34; glyph: bar.net; hint: "Сеть и утилиты"; ink: theme.secondary; onClicked: bar.showPage("utilities") }
                 Action { visible: bar.stats.battery >= 0; height: 34; glyph: "battery_full"; hint: "Батарея"; onClicked: systemBridge.settings("batterysaver") }

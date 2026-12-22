@@ -12,6 +12,7 @@
 #include <physicalmonitorenumerationapi.h>
 #include <highlevelmonitorconfigurationapi.h>
 #include <wrl/client.h>
+#include <wbemidl.h>
 
 #include "Telemetry.h"
 #include <QDir>
@@ -199,7 +200,7 @@ void Telemetry::sampleInto(QVariantMap &metrics, bool demo) {
     metrics["capsLock"] = !demo && ((GetKeyState(VK_CAPITAL) & 1) != 0);
     metrics["numLock"] = !demo && ((GetKeyState(VK_NUMLOCK) & 1) != 0);
     metrics["keepAwake"] = awake;
-    if (!metrics.contains("brightness")) metrics["brightness"] = readBrightness(demo);
+    if (demo && !metrics.contains("brightness")) metrics["brightness"] = 78;
     sampleNetwork(metrics, demo);
 }
 
@@ -244,35 +245,114 @@ QVariantList Telemetry::audioDevices(bool demo) const {
     return list;
 }
 
-int Telemetry::readBrightness(bool demo) const {
-    if (demo) return 78;
-    HMONITOR mon = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
-    DWORD count = 0;
-    if (!mon || !GetNumberOfPhysicalMonitorsFromHMONITOR(mon, &count) || count == 0) return -1;
-    std::vector<PHYSICAL_MONITOR> mons(count);
-    if (!GetPhysicalMonitorsFromHMONITOR(mon, count, mons.data())) return -1;
-    DWORD mn = 0, cur = 0, mx = 0;
-    int result = -1;
-    if (GetMonitorBrightness(mons[0].hPhysicalMonitor, &mn, &cur, &mx) && mx > mn)
-        result = qBound(0, qRound(100.0 * double(cur - mn) / double(mx - mn)), 100);
-    DestroyPhysicalMonitors(count, mons.data());
-    return result;
+namespace {
+// IPolicyConfig is not part of the Windows SDK. Only the multimedia role is
+// changed. Keep the system settings shortcut for builds without this interface.
+struct __declspec(uuid("f8679f50-850a-41cf-9c72-430f290290c8")) AudioPolicy : IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE GetMixFormat() = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetDeviceFormat() = 0;
+    virtual HRESULT STDMETHODCALLTYPE ResetDeviceFormat() = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetDeviceFormat() = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetProcessingPeriod() = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetProcessingPeriod() = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetShareMode() = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetShareMode() = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetPropertyValue() = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetPropertyValue() = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetDefaultEndpoint(LPCWSTR, ERole) = 0;
+};
+struct __declspec(uuid("870af99c-171d-4f9e-af0d-e63df40c2bc9")) PolicyClient;
+
+struct Bstr {
+    BSTR value;
+    explicit Bstr(const wchar_t *s) : value(SysAllocString(s)) {}
+    ~Bstr() { SysFreeString(value); }
+    operator BSTR() const { return value; }
+};
+struct Variant : VARIANT {
+    Variant() { VariantInit(this); }
+    ~Variant() { VariantClear(this); }
+};
+
+// Query only active panels. Pair the brightness and methods objects by instance
+// name to avoid sending a command to a different display.
+int laptopBrightness(int target) {
+    ComPtr<IWbemLocator> locator;
+    ComPtr<IWbemServices> service;
+    if (FAILED(CoCreateInstance(CLSID_WbemLocator, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&locator))) ||
+        FAILED(locator->ConnectServer(Bstr(L"ROOT\\WMI"), nullptr, nullptr, nullptr,
+                                      WBEM_FLAG_CONNECT_USE_MAX_WAIT, nullptr, nullptr, &service)) ||
+        FAILED(CoSetProxyBlanket(service.Get(), RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, nullptr,
+                                 RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, nullptr, EOAC_NONE)))
+        return -1;
+
+    auto findPanel = [&](const wchar_t *query, const QString &name) -> ComPtr<IWbemClassObject> {
+        ComPtr<IEnumWbemClassObject> rows;
+        if (FAILED(service->ExecQuery(Bstr(L"WQL"), Bstr(query),
+                                      WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, nullptr, &rows))) return {};
+        for (;;) {
+            ComPtr<IWbemClassObject> row;
+            ULONG count = 0;
+            if (rows->Next(1500, 1, &row, &count) != S_OK || !count) return {};
+            Variant key;
+            if (name.isEmpty() || (SUCCEEDED(row->Get(L"InstanceName", 0, &key, nullptr, nullptr)) &&
+                                   key.vt == VT_BSTR && name == QString::fromWCharArray(key.bstrVal))) return row;
+        }
+    };
+    auto panel = findPanel(L"SELECT * FROM WmiMonitorBrightness WHERE Active = TRUE", {});
+    Variant current, instance;
+    if (!panel || FAILED(panel->Get(L"CurrentBrightness", 0, &current, nullptr, nullptr)) || current.vt != VT_UI1) return -1;
+    if (target < 0) return current.bVal;
+    if (FAILED(panel->Get(L"InstanceName", 0, &instance, nullptr, nullptr)) || instance.vt != VT_BSTR) return -1;
+    auto methods = findPanel(L"SELECT * FROM WmiMonitorBrightnessMethods WHERE Active = TRUE",
+                             QString::fromWCharArray(instance.bstrVal));
+    Variant path, timeout, level, result;
+    timeout.vt = VT_I4; timeout.lVal = 0;
+    level.vt = VT_UI1; level.bVal = BYTE(target);
+    ComPtr<IWbemClassObject> cls, signature, args, output;
+    Bstr method(L"WmiSetBrightness");
+    if (!methods || FAILED(methods->Get(L"__PATH", 0, &path, nullptr, nullptr)) || path.vt != VT_BSTR ||
+        FAILED(service->GetObject(Bstr(L"WmiMonitorBrightnessMethods"), 0, nullptr, &cls, nullptr)) ||
+        FAILED(cls->GetMethod(method, 0, &signature, nullptr)) || !signature ||
+        FAILED(signature->SpawnInstance(0, &args)) ||
+        FAILED(args->Put(L"Timeout", 0, &timeout, 0)) || FAILED(args->Put(L"Brightness", 0, &level, 0)) ||
+        FAILED(service->ExecMethod(path.bstrVal, method, 0, nullptr, args.Get(), &output, nullptr)) || !output ||
+        FAILED(output->Get(L"ReturnValue", 0, &result, nullptr, nullptr)) || result.vt != VT_I4 || result.lVal != 0)
+        return -1;
+    return target;
+}
 }
 
-bool Telemetry::setBrightness(int percent) const {
+bool Telemetry::selectOutput(const QString &id) {
+    ComPtr<AudioPolicy> policy;
+    return SUCCEEDED(CoCreateInstance(__uuidof(PolicyClient), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&policy))) &&
+           SUCCEEDED(policy->SetDefaultEndpoint(reinterpret_cast<LPCWSTR>(id.utf16()), eMultimedia));
+}
+
+int Telemetry::brightness(int target) {
+    target = qBound(-1, target, 100);
     HMONITOR mon = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
     DWORD count = 0;
-    if (!mon || !GetNumberOfPhysicalMonitorsFromHMONITOR(mon, &count) || count == 0) return false;
-    std::vector<PHYSICAL_MONITOR> mons(count);
-    if (!GetPhysicalMonitorsFromHMONITOR(mon, count, mons.data())) return false;
-    DWORD mn = 0, cur = 0, mx = 0;
-    bool ok = false;
-    if (GetMonitorBrightness(mons[0].hPhysicalMonitor, &mn, &cur, &mx) && mx > mn) {
-        const DWORD val = mn + DWORD(qRound(double(mx - mn) * double(qBound(0, percent, 100)) / 100.0));
-        ok = SetMonitorBrightness(mons[0].hPhysicalMonitor, val) != 0;
+    if (mon && GetNumberOfPhysicalMonitorsFromHMONITOR(mon, &count) && count) {
+        std::vector<PHYSICAL_MONITOR> mons(count);
+        if (GetPhysicalMonitorsFromHMONITOR(mon, count, mons.data())) {
+            DWORD mn = 0, cur = 0, mx = 0;
+            const auto h = mons.front().hPhysicalMonitor;
+            const bool supported = GetMonitorBrightness(h, &mn, &cur, &mx) && mx > mn;
+            if (supported) {
+                const int value = target < 0 ? qBound(0, qRound(100.0 * (double(cur)-mn)/(mx-mn)), 100)
+                    : SetMonitorBrightness(h, mn + DWORD(qRound((mx-mn)*target/100.0))) ? target : -1;
+                DestroyPhysicalMonitors(count, mons.data());
+                return value;
+            }
+            DestroyPhysicalMonitors(count, mons.data());
+        }
     }
-    DestroyPhysicalMonitors(count, mons.data());
-    return ok;
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (FAILED(com)) return -1;
+    const int value = laptopBrightness(target);
+    CoUninitialize();
+    return value;
 }
 
 QVariantList Telemetry::audioSessions(bool demo) const {

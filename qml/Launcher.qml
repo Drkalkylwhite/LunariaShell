@@ -28,7 +28,7 @@ Item {
         { kind: "cmd", id: "style", glyph: "tune", name: "Оформление", folder: "Тема, обои и параметры оболочки" },
         { kind: "cmd", id: "light", glyph: services.state.light ? "dark_mode" : "light_mode", name: services.state.light ? "Тёмная тема" : "Светлая тема", folder: "Переключить светлую / тёмную тему" },
         { kind: "cmd", id: "taskbar", glyph: "desktop_windows", name: taskbar.hidden ? "Показать панель Windows" : "Скрыть панель Windows", folder: "Переключить скрытие штатной панели" },
-        { kind: "cmd", id: "lock", glyph: "lock", name: "Экран блокировки Caelestia", folder: "Заблокировать доступ поверх рабочего стола (Ctrl+Alt+L)" },
+        { kind: "cmd", id: "lock", glyph: "lock", name: "Заставка LunariaShell", folder: "Прикрыть экраны без блокировки Windows (Ctrl+Alt+L)" },
         { kind: "cmd", id: "winlock", glyph: "shield_lock", name: "Системная блокировка Windows", folder: "Стандартный экран блокировки (Win+L)" },
         { kind: "cmd", id: "session", glyph: "power_settings_new", name: "Меню питания", folder: "Выход, выключение, перезапуск" }
     ]

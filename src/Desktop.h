@@ -5,6 +5,7 @@
 #include <QAbstractNativeEventFilter>
 #include <QQuickWindow>
 #include <QTimer>
+#include <QFutureWatcher>
 #include <QVariantList>
 #include <windows.h>
 #include <shellapi.h>
@@ -48,6 +49,8 @@ public:
     Q_INVOKABLE void focusPanel(QQuickWindow *window) const;
     Q_INVOKABLE void volume(int value);
     Q_INVOKABLE void mute();
+    Q_INVOKABLE void toggleMic();
+    Q_INVOKABLE bool selectOutput(const QString &id);
     Q_INVOKABLE void setBrightness(int value);
     Q_INVOKABLE void refreshAudio();
     Q_INVOKABLE void setAppVolume(const QString &id, int value);
@@ -56,7 +59,7 @@ public:
     Q_INVOKABLE bool verifyUnlock(const QString &secret) const;
     Q_INVOKABLE void setPin(const QString &pin);
     Q_INVOKABLE void settings(const QString &page);
-    Q_INVOKABLE void lock();
+    Q_INVOKABLE bool lock();
     static bool test();
 signals:
     void windowsChanged();
@@ -64,6 +67,7 @@ signals:
     void audioAppsChanged();
     void pinChanged();
     void brightnessChanged();
+    void notice(QString text);
     void toggle(QString page);
     void dismiss();
     void fullscreen(bool active);
@@ -76,6 +80,11 @@ private:
     NOTIFYICONDATAW tray{sizeof(NOTIFYICONDATAW)};
     APPBARDATA data{sizeof(APPBARDATA)};
     UINT restart = RegisterWindowMessageW(L"TaskbarCreated");
+    void runBrightness(int target);
+    QFutureWatcher<int> brightnessJob;
+    int pendingBrightness = -1;
+    int confirmedBrightness = -1;
+    int requestedBrightness = -1;
     QTimer timer;
     QList<HWND> handles;
     bool full = false;

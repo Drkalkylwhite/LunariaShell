@@ -227,12 +227,10 @@ Services::Services(bool preview)
         auto latest = track.result();
         if (latest != media) {
             const auto newTitle = latest.value("title").toString();
-            const auto newArtist = latest.value("artist").toString();
             if (mediaInitialized && !newTitle.isEmpty() && newTitle != media.value("title").toString())
                 emit notice("Музыка · " + newTitle);
             media = latest;
             emit mediaChanged();
-            fetchLyrics(newTitle, newArtist);
         }
         mediaInitialized = true;
     });
@@ -532,7 +530,9 @@ void Services::listen(bool enabled) {
     }
 }
 
-void Services::fetchLyrics(const QString &title, const QString &artist) {
+void Services::requestLyrics() {
+    const auto title = media.value("title").toString();
+    const auto artist = media.value("artist").toString();
     if (demo) return;
     const auto key = title.trimmed() + "|" + artist.trimmed();
     if (key == lastLyricsKey) return;

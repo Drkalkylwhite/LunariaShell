@@ -69,16 +69,16 @@ Item {
                 Label {
                     visible: !pinInput.text && !pinInput.preeditText; anchors.verticalCenter: parent.verticalCenter
                     color: theme.dim; font.pixelSize: 13
-                    text: systemBridge.hasPin ? "PIN задан · новый PIN" : "PIN экрана блокировки"
+                    text: systemBridge.hasPin ? "PIN задан · новый PIN" : "PIN заставки LunariaShell"
                 }
-                onAccepted: { systemBridge.setPin(text); clear() }
+                onAccepted: if (text.trim()) { systemBridge.setPin(text); clear() }
             }
             Action {
                 x: 254; anchors.verticalCenter: parent.verticalCenter; height: 32; width: 118; base: theme.hover
                 caption: pinInput.text ? "Сохранить" : (systemBridge.hasPin ? "Сбросить" : "Задать")
                 onClicked: {
-                    if (pinInput.text) { systemBridge.setPin(pinInput.text); pinInput.clear() }
-                    else if (systemBridge.hasPin) systemBridge.setPin("")
+                    if (pinInput.text.trim()) { systemBridge.setPin(pinInput.text); pinInput.clear() }
+                    else if (!pinInput.text && systemBridge.hasPin) systemBridge.setPin("")
                     else pinInput.forceActiveFocus()
                 }
             }

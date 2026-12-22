@@ -23,17 +23,18 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <QtConcurrentRun>
 
 using Microsoft::WRL::ComPtr;
 namespace {
 constexpr UINT callback = WM_APP + 93;
-ComPtr<IAudioEndpointVolume> speaker() {
+ComPtr<IAudioEndpointVolume> speaker(EDataFlow flow = eRender) {
     ComPtr<IMMDeviceEnumerator> enumerator;
     ComPtr<IMMDevice> device;
     ComPtr<IAudioEndpointVolume> endpoint;
     if (SUCCEEDED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
                                    IID_PPV_ARGS(&enumerator))) &&
-        SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eRender, eMultimedia, &device)))
+        SUCCEEDED(enumerator->GetDefaultAudioEndpoint(flow, eMultimedia, &device)))
         device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr,
                          reinterpret_cast<void **>(endpoint.GetAddressOf()));
     return endpoint;
@@ -221,6 +222,21 @@ Desktop::Desktop(bool preview) : tiling(preview || QCoreApplication::arguments()
     if (!demo) {
         refresh();
         timer.start(800);
+        connect(&brightnessJob, &QFutureWatcher<int>::finished, this, [this] {
+            const int result = brightnessJob.result();
+            if (result >= 0) confirmedBrightness = result;
+            if (pendingBrightness >= 0) {
+                const int next = pendingBrightness;
+                pendingBrightness = -1;
+                runBrightness(next);
+                return;
+            }
+            metrics["brightness"] = confirmedBrightness;
+            emit statsChanged();
+            if (requestedBrightness >= 0 && result < 0) emit notice("Не удалось изменить яркость экрана");
+            requestedBrightness = -1;
+        });
+        runBrightness(-1);
     }
 }
 
@@ -244,6 +260,7 @@ bool Desktop::attach(QQuickWindow *bar) {
              Hotkey{6, 'U', "Ctrl+Alt+U"},
              Hotkey{7, 'S', "Ctrl+Alt+S"},
              Hotkey{8, 'L', "Ctrl+Alt+L"},
+             Hotkey{9, 'M', "Ctrl+Alt+M"},
          }) {
         if (!RegisterHotKey(data.hWnd, hk.id, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, hk.vk))
             qWarning("%s unavailable", hk.label);
@@ -262,7 +279,7 @@ bool Desktop::attach(QQuickWindow *bar) {
 void Desktop::release() {
     if (!data.hWnd) return;
     qApp->removeNativeEventFilter(this);
-    for (int id = 1; id <= 8; ++id) UnregisterHotKey(data.hWnd, id);
+    for (int id = 1; id <= 9; ++id) UnregisterHotKey(data.hWnd, id);
     Shell_NotifyIconW(NIM_DELETE,&tray);
     if (tray.hIcon) DestroyIcon(tray.hIcon);
     if (registered) SHAppBarMessage(ABM_REMOVE, &data);
@@ -294,6 +311,7 @@ bool Desktop::nativeEventFilter(const QByteArray &eventType, void *message, qint
         registered = SHAppBarMessage(ABM_NEW, &data) != 0;
         place();
     } else if (m->message == WM_HOTKEY) {
+        if (m->wParam == 9) { toggleMic(); return true; }
         static const QMap<WPARAM, QString> pages{
             {1, "apps"}, {2, "notifications"}, {3, "dash"}, {4, "session"},
             {5, "dock"}, {6, "utilities"}, {7, "capture"}, {8, "lock"}
@@ -391,6 +409,17 @@ void Desktop::sample() {
     metrics["volume"] = audio && SUCCEEDED(audio->GetMasterVolumeLevelScalar(&level)) ? qRound(level * 100) : -1;
     if (audio) audio->GetMute(&muted);
     metrics["muted"] = bool(muted);
+    if (demo) {
+        metrics["micAvailable"] = true;
+        if (!metrics.contains("micMuted")) metrics["micMuted"] = false;
+        metrics["volume"] = 64;
+        metrics["muted"] = false;
+    } else {
+        const auto mic = speaker(eCapture);
+        BOOL off = FALSE;
+        metrics["micAvailable"] = mic && SUCCEEDED(mic->GetMute(&off));
+        metrics["micMuted"] = bool(off);
+    }
     telemetry.sampleInto(metrics, demo);
     emit statsChanged();
 }
@@ -404,23 +433,60 @@ void Desktop::setKeepAwake(bool enabled) {
 
 void Desktop::refreshAudio() {
     sessions = telemetry.audioSessions(demo);
-    devices = telemetry.audioDevices(demo);
+    if (!demo || devices.isEmpty()) devices = telemetry.audioDevices(demo);
     emit audioAppsChanged();
+}
+
+bool Desktop::selectOutput(const QString &id) {
+    for (auto &item : devices) {
+        if (item.toMap()["id"].toString() != id) continue;
+        if (demo) {
+            for (auto &row : devices) {
+                auto entry = row.toMap();
+                entry["active"] = entry["id"] == id;
+                row = entry;
+            }
+            emit audioAppsChanged();
+            return true;
+        }
+        const bool ok = Telemetry::selectOutput(id);
+        QTimer::singleShot(250, this, &Desktop::refreshAudio);
+        return ok;
+    }
+    return false;
+}
+
+void Desktop::toggleMic() {
+    if (demo) {
+        metrics["micMuted"] = !metrics["micMuted"].toBool();
+        emit statsChanged();
+        return;
+    }
+    const auto mic = speaker(eCapture);
+    BOOL off = FALSE;
+    if (!mic || FAILED(mic->GetMute(&off)) || FAILED(mic->SetMute(!off, nullptr))) {
+        emit notice("Микрофон недоступен");
+        return;
+    }
+    sample();
+}
+
+void Desktop::runBrightness(int target) {
+    requestedBrightness = target;
+    brightnessJob.setFuture(QtConcurrent::run(&Telemetry::brightness, target));
 }
 
 void Desktop::setBrightness(int value) {
     value = qBound(0, value, 100);
-    if (demo) {
-        metrics["brightness"] = value;
-        emit statsChanged();
-        emit brightnessChanged();
-        return;
+    if (!demo) {
+        if (confirmedBrightness < 0) return;
+        // Keep only the newest drag position while the monitor processes a write.
+        if (requestedBrightness >= 0) pendingBrightness = value;
+        else runBrightness(value);
     }
-    if (telemetry.setBrightness(value)) {
-        metrics["brightness"] = value;
-        emit statsChanged();
-        emit brightnessChanged();
-    }
+    metrics["brightness"] = value;
+    emit statsChanged();
+    emit brightnessChanged();
 }
 
 void Desktop::sendToBottom(QQuickWindow *window) const {
@@ -457,26 +523,7 @@ bool Desktop::verifyUnlock(const QString &secret) const {
     if (demo) return true;
     QSettings cfg(QSettings::IniFormat, QSettings::UserScope, "CaelestiaWin", "Shell");
     const auto savedHash = cfg.value("lockPinHash").toString();
-    if (!savedHash.isEmpty()) {
-        if (pinHash(secret.trimmed()) == savedHash) return true;
-    } else if (secret.isEmpty()) {
-        // When no shell PIN is configured, allow quick unlock so Windows Hello users cannot get locked out.
-        return true;
-    }
-    // Also accept the current local Windows account password via documented LogonUserW.
-    if (!secret.isEmpty()) {
-        wchar_t user[256]{};
-        DWORD len = 256;
-        if (GetUserNameW(user, &len)) {
-            HANDLE token = nullptr;
-            if (LogonUserW(user, L".", reinterpret_cast<LPCWSTR>(secret.utf16()),
-                           LOGON32_LOGON_INTERACTIVE, LOGON32_PROVIDER_DEFAULT, &token)) {
-                CloseHandle(token);
-                return true;
-            }
-        }
-    }
-    return false;
+    return savedHash.isEmpty() || pinHash(secret.trimmed()) == savedHash;
 }
 
 void Desktop::setAppVolume(const QString &id, int value) {
@@ -611,7 +658,12 @@ bool Desktop::launch(int index) {
 void Desktop::settings(const QString &page) {
     if (!demo) QDesktopServices::openUrl(QUrl("ms-settings:" + page));
 }
-void Desktop::lock() { if (!demo) LockWorkStation(); }
+bool Desktop::lock() {
+    if (demo) return false;
+    if (LockWorkStation()) return true;
+    emit notice("Не удалось заблокировать Windows. Нажмите Win+L");
+    return false;
+}
 void Desktop::tile(bool undo) {
     if (undo) { tiling.setEnabled(false); tiling.restore(); }
     else tiling.once();

@@ -5,9 +5,31 @@ Window {
     id: lockWin
     objectName: "lockScreen"
     readonly property var ru: Qt.locale("ru_RU")
+    readonly property bool opened: visible && content.opacity === 1
     property string errorText: ""
     visible: bar.locked
-    x: 0; y: 0
+    screen: bar.screen
+    x: screen.virtualX; y: screen.virtualY
+    // Rebuild covers on hotplug, including screens to the left of the primary.
+    Instantiator {
+        model: lockWin.visible ? Qt.application.screens : []
+        delegate: Window {
+            required property var modelData
+            screen: modelData
+            transientParent: null
+            visible: !systemBridge.preview && modelData !== lockWin.screen && lockWin.visible
+            x: modelData.virtualX; y: modelData.virtualY
+            width: modelData.width; height: modelData.height
+            color: theme.bg
+            flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
+            Column {
+                anchors.centerIn: parent; spacing: 12
+                Icon { anchors.horizontalCenter: parent.horizontalCenter; text: "bedtime"; color: theme.tertiary; font.pixelSize: 44 }
+                Label { text: Qt.formatTime(bar.now, "HH:mm"); font.pixelSize: 80; color: theme.primary }
+            }
+            MouseArea { anchors.fill: parent; onClicked: lockWin.requestActivate() }
+        }
+    }
     width: systemBridge.preview ? 1280 : Screen.width
     height: systemBridge.preview ? 720 : Screen.height
     color: theme.bg
@@ -15,7 +37,7 @@ Window {
 
     onClosing: close => { if (bar.locked && !systemBridge.preview) close.accepted = false }
     onActiveChanged: {
-        if (!active && bar.locked && !systemBridge.preview) {
+        if (!active && bar.locked && !systemBridge.preview && Qt.application.state === Qt.ApplicationActive) {
             raise()
             systemBridge.focusPanel(lockWin)
             requestActivate()
@@ -32,13 +54,15 @@ Window {
         }
     }
 
+    Shortcut { sequence: "Return"; enabled: !systemBridge.hasPin; onActivated: lockWin.tryUnlock() }
+    Shortcut { sequence: "Enter"; enabled: !systemBridge.hasPin; onActivated: lockWin.tryUnlock() }
     function tryUnlock() {
         if (systemBridge.verifyUnlock(secretInput.text)) {
             errorText = ""
             secretInput.clear()
             bar.locked = false
         } else {
-            errorText = systemBridge.hasPin ? "Неверный PIN или пароль Windows" : "Неверный пароль Windows"
+            errorText = "Неверный PIN заставки"
             secretInput.clear()
             shakeAnim.restart()
         }
@@ -47,7 +71,7 @@ Window {
     // Wallpaper backdrop with smooth dark theme scrim
     Image {
         anchors.fill: parent
-        source: services.state.wallpaperUrl || ""
+        source: systemBridge.preview ? "" : (services.state.wallpaperUrl || "")
         fillMode: Image.PreserveAspectCrop
         asynchronous: true; smooth: true
         opacity: status === Image.Ready ? 0.24 : 0
@@ -59,8 +83,13 @@ Window {
 
     // 3-Column Caelestia Lockscreen Layout (analog of modules/lock/Content.qml & Center.qml)
     Item {
-        anchors.fill: parent
-        anchors.margins: 42
+        id: content
+        width: Math.max(1080, lockWin.width - 84)
+        height: Math.max(578, lockWin.height - 84)
+        anchors.centerIn: parent
+        scale: Math.min(1, (lockWin.width-32)/width, (lockWin.height-32)/height)
+        opacity: lockWin.visible ? 1 : 0
+        Behavior on opacity { Motion { kind: Motion.Effect } }
         readonly property real colW: Math.max(260, (width - 390 - 56) / 2)
 
         // Left Column: Weather + System Fetch + Media
@@ -180,13 +209,14 @@ Window {
                 Icon { x: 18; anchors.verticalCenter: parent.verticalCenter; text: "lock"; color: theme.primary }
                 TextInput {
                     id: secretInput
+                    readOnly: !systemBridge.hasPin
                     x: 52; width: parent.width - 104; anchors.verticalCenter: parent.verticalCenter
                     echoMode: TextInput.Password; color: theme.text; font.pixelSize: 17; clip: true
                     onAccepted: lockWin.tryUnlock()
                     Label {
                         visible: !secretInput.text && !secretInput.preeditText
                         anchors.verticalCenter: parent.verticalCenter; color: theme.dim; font.pixelSize: 14
-                        text: systemBridge.hasPin ? "PIN или пароль Windows" : "Пароль Windows (или Enter)"
+                        text: systemBridge.hasPin ? "PIN заставки LunariaShell" : "Нажмите Enter, чтобы вернуться"
                     }
                 }
                 Action {
@@ -201,16 +231,14 @@ Window {
                 width: 340; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
                 font.pixelSize: 13
                 color: lockWin.errorText ? theme.danger : theme.dim
-                text: lockWin.errorText || (systemBridge.hasPin
-                    ? "Доступ к рабочему столу заблокирован"
-                    : "Условная блокировка · задайте PIN в «Оформлении» для защиты")
+                text: lockWin.errorText || "Заставка LunariaShell · Windows не заблокирована"
             }
 
             Row {
                 anchors.horizontalCenter: parent.horizontalCenter; spacing: 10
                 Action {
                     caption: "Системная блокировка (Win+L)"; glyph: "shield_lock"; base: theme.card
-                    onClicked: { bar.locked = false; systemBridge.lock() }
+                    onClicked: if (systemBridge.lock()) bar.locked = false
                 }
             }
         }

@@ -13,8 +13,8 @@ public:
     QVariantList audioDevices(bool demo) const;
     bool setSessionVolume(const QString &id, int percent) const;
     bool toggleSessionMute(const QString &id) const;
-    int readBrightness(bool demo) const;
-    bool setBrightness(int percent) const;
+    static int brightness(int target = -1);
+    static bool selectOutput(const QString &id);
     void setKeepAwake(bool enabled);
     bool keepAwake() const { return awake; }
     static bool test();

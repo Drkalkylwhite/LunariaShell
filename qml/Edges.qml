@@ -135,6 +135,7 @@ Item {
     // Top-center hover sensor -> opens Dashboard
     Window {
         id: topSensor
+        objectName: "edge-dash"
         flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
         width: Math.min(520, Math.round((Screen.width - edges.widthLeft) * 0.42))
         height: 4
@@ -153,6 +154,7 @@ Item {
     // Right-center hover sensor -> opens Session power menu
     Window {
         id: rightSensor
+        objectName: "edge-session"
         flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
         width: 4
         height: Math.min(440, Math.round(bar.height * 0.50))
@@ -171,6 +173,7 @@ Item {
     // Bottom-center hover sensor -> opens Dock
     Window {
         id: sensor
+        objectName: "edge-dock"
         flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
         width: Math.min(280, Math.max(180, 190 + Math.min(10, systemBridge.windows.length) * 54))
         height: 4
@@ -188,6 +191,7 @@ Item {
     // Bottom-right edge hover sensor -> opens Utilities drawer (aligned inside utilities body)
     Window {
         id: utilitiesSensor
+        objectName: "edge-utilities"
         flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
         width: 4
         height: Math.min(140, Math.round(bar.height * 0.16))
