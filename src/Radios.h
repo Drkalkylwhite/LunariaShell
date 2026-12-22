@@ -12,6 +12,8 @@ public:
     explicit Radios(bool preview);
     bool busy() const { return pending; }
     Q_INVOKABLE void request(bool bt, QString id, QString password);
+    Q_INVOKABLE void togglePower(bool bt, bool enable);
+    Q_INVOKABLE void forget(bool bt, QString id);
 signals:
     void changed();
 private:

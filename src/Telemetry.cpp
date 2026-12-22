@@ -2,7 +2,7 @@
 #include <windows.h>
 #include <ws2ipdef.h>
 #include <iphlpapi.h>
-#include <dxgi.h>
+#include <dxgi1_4.h>
 #include <pdh.h>
 #include <pdhmsg.h>
 #include <mmdeviceapi.h>
@@ -11,6 +11,8 @@
 #include <functiondiscoverykeys_devpkey.h>
 #include <physicalmonitorenumerationapi.h>
 #include <highlevelmonitorconfigurationapi.h>
+#include <tlhelp32.h>
+#include <psapi.h>
 #include <wrl/client.h>
 #include <wbemidl.h>
 
@@ -25,6 +27,13 @@
 using Microsoft::WRL::ComPtr;
 
 namespace {
+// Minimal NVML ABI signatures for dynamic LoadLibraryW("nvml.dll")
+using NvmlInitFn = int (*)();
+using NvmlShutdownFn = int (*)();
+using NvmlGetHandleByIndexFn = int (*)(unsigned int, void **);
+using NvmlGetTempFn = int (*)(void *, unsigned int, unsigned int *);
+using NvmlGetFanSpeedFn = int (*)(void *, unsigned int *);
+
 QString processLabel(DWORD pid) {
     if (pid == 0) return QStringLiteral("Системные звуки");
     HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
@@ -100,128 +109,19 @@ double computeRate(quint64 now, quint64 prev, qint64 elapsedMs) {
     if (elapsedMs <= 0 || now < prev) return 0.0;
     return double(now - prev) * 1000.0 / double(elapsedMs);
 }
-}
 
-Telemetry::Telemetry() {
-    initGpu();
-}
-
-Telemetry::~Telemetry() {
-    setKeepAwake(false);
-    if (pdhQuery) PdhCloseQuery(reinterpret_cast<PDH_HQUERY>(pdhQuery));
-}
-
-void Telemetry::initGpu() {
-    ComPtr<IDXGIFactory1> factory;
-    if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
-        ComPtr<IDXGIAdapter1> adapter;
-        for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) {
-            DXGI_ADAPTER_DESC1 desc{};
-            if (SUCCEEDED(adapter->GetDesc1(&desc)) && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
-                gpuName = QString::fromWCharArray(desc.Description).simplified();
-                gpuVramGb = std::round(double(desc.DedicatedVideoMemory) / (1024.0 * 1024.0 * 1024.0) * 10.0) / 10.0;
-                break;
-            }
-            adapter.Reset();
-        }
-    }
-    PDH_HQUERY q = nullptr;
-    PDH_HCOUNTER c = nullptr;
-    if (PdhOpenQueryW(nullptr, 0, &q) == ERROR_SUCCESS) {
-        if (PdhAddEnglishCounterW(q, L"\\GPU Engine(*engtype_3D)\\Utilization Percentage", 0, &c) == ERROR_SUCCESS) {
-            pdhQuery = q;
-            pdhCounter = c;
-            PdhCollectQueryData(q);
-            pdhPrimed = true;
-        } else {
-            PdhCloseQuery(q);
-        }
-    }
-}
-
-int Telemetry::sampleGpu() {
-    if (!pdhQuery || !pdhCounter || !pdhPrimed) return -1;
-    auto q = reinterpret_cast<PDH_HQUERY>(pdhQuery);
-    auto c = reinterpret_cast<PDH_HCOUNTER>(pdhCounter);
-    if (PdhCollectQueryData(q) != ERROR_SUCCESS) return -1;
-    DWORD bufSize = 0, itemCount = 0;
-    const auto status = PdhGetFormattedCounterArrayW(c, PDH_FMT_DOUBLE, &bufSize, &itemCount, nullptr);
-    if (status != static_cast<PDH_STATUS>(PDH_MORE_DATA) || bufSize == 0 || itemCount == 0) return 0;
-    QByteArray raw(int(bufSize), Qt::Uninitialized);
-    auto *items = reinterpret_cast<PPDH_FMT_COUNTERVALUE_ITEM_W>(raw.data());
-    if (PdhGetFormattedCounterArrayW(c, PDH_FMT_DOUBLE, &bufSize, &itemCount, items) != ERROR_SUCCESS) return -1;
-    double sum = 0.0;
-    for (DWORD i = 0; i < itemCount; ++i) {
-        if (items[i].FmtValue.CStatus == ERROR_SUCCESS && std::isfinite(items[i].FmtValue.doubleValue))
-            sum += items[i].FmtValue.doubleValue;
-    }
-    return qBound(0, qRound(sum), 100);
-}
-
-void Telemetry::sampleNetwork(QVariantMap &metrics, bool demo) {
-    if (demo) {
-        metrics["netDownBps"] = 1850000.0;
-        metrics["netUpBps"] = 240000.0;
-        metrics["netDownTotal"] = 482000000.0;
-        metrics["netUpTotal"] = 64000000.0;
-        return;
-    }
-    const auto [rx, tx] = readNetOctets();
-    const qint64 now = qint64(GetTickCount64());
-    if (!netPrimed) {
-        netPrimed = true;
-        baseInBytes = prevInBytes = rx;
-        baseOutBytes = prevOutBytes = tx;
-        prevNetTick = now;
-        metrics["netDownBps"] = 0.0;
-        metrics["netUpBps"] = 0.0;
-        metrics["netDownTotal"] = 0.0;
-        metrics["netUpTotal"] = 0.0;
-        return;
-    }
-    const qint64 elapsed = now - prevNetTick;
-    if (elapsed >= 200) {
-        metrics["netDownBps"] = computeRate(rx, prevInBytes, elapsed);
-        metrics["netUpBps"] = computeRate(tx, prevOutBytes, elapsed);
-        prevInBytes = rx;
-        prevOutBytes = tx;
-        prevNetTick = now;
-    }
-    metrics["netDownTotal"] = double(rx >= baseInBytes ? rx - baseInBytes : 0);
-    metrics["netUpTotal"] = double(tx >= baseOutBytes ? tx - baseOutBytes : 0);
-}
-
-void Telemetry::sampleInto(QVariantMap &metrics, bool demo) {
-    metrics["gpuName"] = gpuName;
-    metrics["gpuVramGb"] = gpuVramGb;
-    metrics["gpu"] = demo ? 14 : sampleGpu();
-    metrics["disks"] = listDisks();
-    metrics["layout"] = demo ? QStringLiteral("RU") : currentKbLayout();
-    metrics["capsLock"] = !demo && ((GetKeyState(VK_CAPITAL) & 1) != 0);
-    metrics["numLock"] = !demo && ((GetKeyState(VK_NUMLOCK) & 1) != 0);
-    metrics["keepAwake"] = awake;
-    if (demo && !metrics.contains("brightness")) metrics["brightness"] = 78;
-    sampleNetwork(metrics, demo);
-}
-
-QVariantList Telemetry::audioDevices(bool demo) const {
-    if (demo) {
-        return {
-            QVariantMap{{"id", "demo-1"}, {"name", "Динамики (Realtek Audio)"}, {"active", true}},
-            QVariantMap{{"id", "demo-2"}, {"name", "Наушники (USB Audio)"}, {"active", false}},
-        };
-    }
+QVariantList enumAudioEndpoints(EDataFlow flow) {
     QVariantList list;
     ComPtr<IMMDeviceEnumerator> enumerator;
     if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&enumerator)))) return list;
     QString defaultId;
     ComPtr<IMMDevice> defDev;
-    if (SUCCEEDED(enumerator->GetDefaultAudioEndpoint(eRender, eMultimedia, &defDev)) && defDev) {
+    if (SUCCEEDED(enumerator->GetDefaultAudioEndpoint(flow, eMultimedia, &defDev)) && defDev) {
         LPWSTR did = nullptr;
         if (SUCCEEDED(defDev->GetId(&did)) && did) { defaultId = QString::fromWCharArray(did); CoTaskMemFree(did); }
     }
     ComPtr<IMMDeviceCollection> col;
-    if (FAILED(enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &col)) || !col) return list;
+    if (FAILED(enumerator->EnumAudioEndpoints(flow, DEVICE_STATE_ACTIVE, &col)) || !col) return list;
     UINT count = 0;
     col->GetCount(&count);
     for (UINT i = 0; i < count; ++i) {
@@ -245,9 +145,7 @@ QVariantList Telemetry::audioDevices(bool demo) const {
     return list;
 }
 
-namespace {
-// IPolicyConfig is not part of the Windows SDK. Only the multimedia role is
-// changed. Keep the system settings shortcut for builds without this interface.
+// IPolicyConfig is not part of the Windows SDK.
 struct __declspec(uuid("f8679f50-850a-41cf-9c72-430f290290c8")) AudioPolicy : IUnknown {
     virtual HRESULT STDMETHODCALLTYPE GetMixFormat() = 0;
     virtual HRESULT STDMETHODCALLTYPE GetDeviceFormat() = 0;
@@ -274,8 +172,6 @@ struct Variant : VARIANT {
     ~Variant() { VariantClear(this); }
 };
 
-// Query only active panels. Pair the brightness and methods objects by instance
-// name to avoid sending a command to a different display.
 int laptopBrightness(int target) {
     ComPtr<IWbemLocator> locator;
     ComPtr<IWbemServices> service;
@@ -321,17 +217,412 @@ int laptopBrightness(int target) {
         return -1;
     return target;
 }
+
+// Query real hardware sensors via WMI (LibreHardwareMonitor / OpenHardwareMonitor / ACPI ThermalZone / Win32_Fan).
+// Never synthesizes fake values: returns -1 for any metric not provided by the platform.
+void queryWmiSensors(int &cpuTemp, int &gpuTemp, int &fanRpm) {
+    ComPtr<IWbemLocator> locator;
+    if (FAILED(CoCreateInstance(CLSID_WbemLocator, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&locator)))) return;
+
+    auto connectNs = [&](const wchar_t *ns) -> ComPtr<IWbemServices> {
+        ComPtr<IWbemServices> svc;
+        if (SUCCEEDED(locator->ConnectServer(Bstr(ns), nullptr, nullptr, nullptr,
+                                             WBEM_FLAG_CONNECT_USE_MAX_WAIT, nullptr, nullptr, &svc)) &&
+            SUCCEEDED(CoSetProxyBlanket(svc.Get(), RPC_C_AUTHN_WINNT, RPC_C_AUTHZ_NONE, nullptr,
+                                        RPC_C_AUTHN_LEVEL_CALL, RPC_C_IMP_LEVEL_IMPERSONATE, nullptr, EOAC_NONE)))
+            return svc;
+        return {};
+    };
+
+    // 1. Optional LibreHardwareMonitor / OpenHardwareMonitor WMI providers if running on the system
+    for (const wchar_t *ns : {L"ROOT\\LibreHardwareMonitor", L"ROOT\\OpenHardwareMonitor"}) {
+        auto svc = connectNs(ns);
+        if (!svc) continue;
+        ComPtr<IEnumWbemClassObject> rows;
+        if (FAILED(svc->ExecQuery(Bstr(L"WQL"), Bstr(L"SELECT Name, SensorType, Value FROM Sensor WHERE SensorType='Temperature' OR SensorType='Fan'"),
+                                  WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, nullptr, &rows)) || !rows)
+            continue;
+        for (;;) {
+            ComPtr<IWbemClassObject> row;
+            ULONG cnt = 0;
+            if (rows->Next(400, 1, &row, &cnt) != S_OK || !cnt) break;
+            Variant name, type, val;
+            if (FAILED(row->Get(L"Name", 0, &name, nullptr, nullptr)) || name.vt != VT_BSTR) continue;
+            if (FAILED(row->Get(L"SensorType", 0, &type, nullptr, nullptr)) || type.vt != VT_BSTR) continue;
+            if (FAILED(row->Get(L"Value", 0, &val, nullptr, nullptr))) continue;
+            double v = (val.vt == VT_R4) ? val.fltVal : (val.vt == VT_R8) ? val.dblVal : -1.0;
+            if (!std::isfinite(v) || v <= 0) continue;
+            const auto n = QString::fromWCharArray(name.bstrVal).toLower();
+            const auto t = QString::fromWCharArray(type.bstrVal);
+            if (t == "Temperature") {
+                if (cpuTemp < 0 && (n.contains("cpu") || n.contains("package") || n.contains("core")))
+                    cpuTemp = qBound(1, qRound(v), 130);
+                else if (gpuTemp < 0 && n.contains("gpu"))
+                    gpuTemp = qBound(1, qRound(v), 130);
+            } else if (t == "Fan" && fanRpm < 0 && v >= 100.0 && v <= 20000.0) {
+                fanRpm = qRound(v);
+            }
+        }
+        if (cpuTemp >= 0 || gpuTemp >= 0 || fanRpm >= 0) break;
+    }
+
+    // 2. Fallback CPU/ACPI thermal zone in ROOT\WMI (available on many laptops & motherboards)
+    if (cpuTemp < 0) {
+        if (auto svc = connectNs(L"ROOT\\WMI")) {
+            ComPtr<IEnumWbemClassObject> rows;
+            if (SUCCEEDED(svc->ExecQuery(Bstr(L"WQL"), Bstr(L"SELECT CurrentTemperature FROM MSAcpi_ThermalZoneTemperature WHERE Active = TRUE"),
+                                         WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, nullptr, &rows)) && rows) {
+                ComPtr<IWbemClassObject> row;
+                ULONG cnt = 0;
+                if (rows->Next(400, 1, &row, &cnt) == S_OK && cnt) {
+                    Variant temp;
+                    if (SUCCEEDED(row->Get(L"CurrentTemperature", 0, &temp, nullptr, nullptr)) &&
+                        (temp.vt == VT_I4 || temp.vt == VT_UI4)) {
+                        const double celsius = (double(temp.ulVal) / 10.0) - 273.15;
+                        if (celsius >= 1.0 && celsius <= 130.0) cpuTemp = qRound(celsius);
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Fallback Win32_Fan in ROOT\CIMV2
+    if (fanRpm < 0) {
+        if (auto svc = connectNs(L"ROOT\\CIMV2")) {
+            ComPtr<IEnumWbemClassObject> rows;
+            if (SUCCEEDED(svc->ExecQuery(Bstr(L"WQL"), Bstr(L"SELECT DesiredSpeed FROM Win32_Fan"),
+                                         WBEM_FLAG_FORWARD_ONLY | WBEM_FLAG_RETURN_IMMEDIATELY, nullptr, &rows)) && rows) {
+                ComPtr<IWbemClassObject> row;
+                ULONG cnt = 0;
+                if (rows->Next(400, 1, &row, &cnt) == S_OK && cnt) {
+                    Variant spd;
+                    if (SUCCEEDED(row->Get(L"DesiredSpeed", 0, &spd, nullptr, nullptr)) &&
+                        (spd.vt == VT_I4 || spd.vt == VT_UI4 || spd.vt == VT_UI8) && spd.ullVal >= 100 && spd.ullVal <= 20000) {
+                        fanRpm = int(spd.ullVal);
+                    }
+                }
+            }
+        }
+    }
+}
+}
+
+Telemetry::Telemetry() {
+    initGpu();
+}
+
+Telemetry::~Telemetry() {
+    setKeepAwake(false);
+    if (dxgiAdapter3) {
+        reinterpret_cast<IDXGIAdapter3 *>(dxgiAdapter3)->Release();
+        dxgiAdapter3 = nullptr;
+    }
+    if (pdhQuery) PdhCloseQuery(reinterpret_cast<PDH_HQUERY>(pdhQuery));
+    if (nvmlLib) {
+        if (nvmlReady) {
+            if (auto fn = reinterpret_cast<NvmlShutdownFn>(GetProcAddress(nvmlLib, "nvmlShutdown"))) fn();
+        }
+        FreeLibrary(nvmlLib);
+    }
+}
+
+void Telemetry::initGpu() {
+    ComPtr<IDXGIFactory1> factory;
+    if (SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+        ComPtr<IDXGIAdapter1> adapter;
+        for (UINT i = 0; factory->EnumAdapters1(i, &adapter) != DXGI_ERROR_NOT_FOUND; ++i) {
+            DXGI_ADAPTER_DESC1 desc{};
+            if (SUCCEEDED(adapter->GetDesc1(&desc)) && !(desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) {
+                gpuName = QString::fromWCharArray(desc.Description).simplified();
+                gpuVramGb = std::round(double(desc.DedicatedVideoMemory) / (1024.0 * 1024.0 * 1024.0) * 10.0) / 10.0;
+                ComPtr<IDXGIAdapter3> a3;
+                if (SUCCEEDED(adapter.As(&a3)) && a3)
+                    dxgiAdapter3 = a3.Detach();
+                break;
+            }
+            adapter.Reset();
+        }
+    }
+    PDH_HQUERY q = nullptr;
+    PDH_HCOUNTER c = nullptr;
+    if (PdhOpenQueryW(nullptr, 0, &q) == ERROR_SUCCESS) {
+        if (PdhAddEnglishCounterW(q, L"\\GPU Engine(*engtype_3D)\\Utilization Percentage", 0, &c) == ERROR_SUCCESS) {
+            pdhQuery = q;
+            pdhCounter = c;
+            PdhCollectQueryData(q);
+            pdhPrimed = true;
+        } else {
+            PdhCloseQuery(q);
+        }
+    }
+
+    // Try loading NVML (standard NVIDIA driver library on Windows 10/11) for real GPU temp & fan speed
+    nvmlLib = LoadLibraryW(L"nvml.dll");
+    if (!nvmlLib) {
+        wchar_t sysDir[MAX_PATH]{};
+        if (GetSystemDirectoryW(sysDir, MAX_PATH)) {
+            const auto path = QString::fromWCharArray(sysDir) + QStringLiteral("\\nvml.dll");
+            nvmlLib = LoadLibraryW(reinterpret_cast<LPCWSTR>(path.utf16()));
+        }
+    }
+    if (nvmlLib) {
+        auto initFn = reinterpret_cast<NvmlInitFn>(GetProcAddress(nvmlLib, "nvmlInit_v2"));
+        auto devFn = reinterpret_cast<NvmlGetHandleByIndexFn>(GetProcAddress(nvmlLib, "nvmlDeviceGetHandleByIndex_v2"));
+        if (initFn && devFn && initFn() == 0) {
+            nvmlReady = true;
+            if (devFn(0, &nvmlDevice) != 0) nvmlDevice = nullptr;
+        }
+    }
+}
+
+int Telemetry::sampleGpu() {
+    if (!pdhQuery || !pdhCounter || !pdhPrimed) return -1;
+    auto q = reinterpret_cast<PDH_HQUERY>(pdhQuery);
+    auto c = reinterpret_cast<PDH_HCOUNTER>(pdhCounter);
+    if (PdhCollectQueryData(q) != ERROR_SUCCESS) return -1;
+    DWORD bufSize = 0, itemCount = 0;
+    const auto status = PdhGetFormattedCounterArrayW(c, PDH_FMT_DOUBLE, &bufSize, &itemCount, nullptr);
+    if (status != static_cast<PDH_STATUS>(PDH_MORE_DATA) || bufSize == 0 || itemCount == 0) return 0;
+    QByteArray raw(int(bufSize), Qt::Uninitialized);
+    auto *items = reinterpret_cast<PPDH_FMT_COUNTERVALUE_ITEM_W>(raw.data());
+    if (PdhGetFormattedCounterArrayW(c, PDH_FMT_DOUBLE, &bufSize, &itemCount, items) != ERROR_SUCCESS) return -1;
+    double sum = 0.0;
+    for (DWORD i = 0; i < itemCount; ++i) {
+        if (items[i].FmtValue.CStatus == ERROR_SUCCESS && std::isfinite(items[i].FmtValue.doubleValue))
+            sum += items[i].FmtValue.doubleValue;
+    }
+    return qBound(0, qRound(sum), 100);
+}
+
+double Telemetry::sampleVramUsedGb() const {
+    if (!dxgiAdapter3) return -1.0;
+    DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+    if (FAILED(reinterpret_cast<IDXGIAdapter3 *>(dxgiAdapter3)->QueryVideoMemoryInfo(
+            0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info)))
+        return -1.0;
+    return std::round(double(info.CurrentUsage) / (1024.0 * 1024.0 * 1024.0) * 10.0) / 10.0;
+}
+
+void Telemetry::sampleSensors(QVariantMap &metrics, bool demo) {
+    if (demo) {
+        metrics["gpuVramUsedGb"] = 2.4;
+        metrics["cpuTemp"] = 52;
+        metrics["gpuTemp"] = 48;
+        metrics["fanRpm"] = -1;
+        metrics["gpuFanPct"] = 35;
+        return;
+    }
+    const double vramUsed = sampleVramUsedGb();
+    metrics["gpuVramUsedGb"] = vramUsed;
+
+    const qint64 now = qint64(GetTickCount64());
+    if (lastSensorTick == 0 || (now - lastSensorTick) >= 3000) {
+        lastSensorTick = now;
+        int cTemp = -1, gTemp = -1, fan = -1, gFan = -1;
+        if (nvmlLib && nvmlReady && nvmlDevice) {
+            if (auto tempFn = reinterpret_cast<NvmlGetTempFn>(GetProcAddress(nvmlLib, "nvmlDeviceGetTemperature"))) {
+                unsigned int t = 0;
+                if (tempFn(nvmlDevice, 0, &t) == 0 && t > 0 && t <= 130) gTemp = int(t);
+            }
+            if (auto fanFn = reinterpret_cast<NvmlGetFanSpeedFn>(GetProcAddress(nvmlLib, "nvmlDeviceGetFanSpeed"))) {
+                unsigned int f = 0;
+                if (fanFn(nvmlDevice, &f) == 0 && f <= 100) gFan = int(f);
+            }
+        }
+        queryWmiSensors(cTemp, gTemp, fan);
+        cachedCpuTemp = cTemp;
+        cachedGpuTemp = gTemp;
+        cachedFanRpm = fan;
+        cachedGpuFanPct = gFan;
+    }
+    metrics["cpuTemp"] = cachedCpuTemp;
+    metrics["gpuTemp"] = cachedGpuTemp;
+    metrics["fanRpm"] = cachedFanRpm;
+    metrics["gpuFanPct"] = cachedGpuFanPct;
+}
+
+QVariantList Telemetry::sampleProcesses(bool demo) {
+    if (demo) {
+        return {
+            QVariantMap{{"name", "Chrome"}, {"cpu", 14.2}, {"ramMb", 1240}},
+            QVariantMap{{"name", "Code"}, {"cpu", 8.5}, {"ramMb", 890}},
+            QVariantMap{{"name", "CaelestiaWin"}, {"cpu", 1.1}, {"ramMb", 68}},
+            QVariantMap{{"name", "Explorer"}, {"cpu", 0.6}, {"ramMb", 94}},
+            QVariantMap{{"name", "Discord"}, {"cpu", 0.4}, {"ramMb", 310}}
+        };
+    }
+    const qint64 now = qint64(GetTickCount64());
+    if (prevProcTick > 0 && (now - prevProcTick) < 2000 && !cachedProcesses.isEmpty())
+        return cachedProcesses;
+
+    const qint64 elapsedMs = prevProcTick > 0 ? (now - prevProcTick) : 0;
+    const int cores = qMax(1, int(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS)));
+    QHash<quint32, quint64> nextTimes;
+
+    struct Row { QString name; double cpu; int ramMb; };
+    QHash<QString, Row> merged;
+
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap != INVALID_HANDLE_VALUE) {
+        PROCESSENTRY32W pe{sizeof(pe)};
+        for (BOOL ok = Process32FirstW(snap, &pe); ok; ok = Process32NextW(snap, &pe)) {
+            if (pe.th32ProcessID == 0 || pe.th32ProcessID == 4) continue;
+            HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pe.th32ProcessID);
+            if (!h) continue;
+            FILETIME ct{}, et{}, kt{}, ut{};
+            quint64 procTicks = 0;
+            if (GetProcessTimes(h, &ct, &et, &kt, &ut)) {
+                procTicks = ((quint64(kt.dwHighDateTime) << 32) | kt.dwLowDateTime) +
+                            ((quint64(ut.dwHighDateTime) << 32) | ut.dwLowDateTime);
+                nextTimes.insert(pe.th32ProcessID, procTicks);
+            }
+            PROCESS_MEMORY_COUNTERS pmc{sizeof(pmc)};
+            int ramMb = 0;
+            if (K32GetProcessMemoryInfo(h, &pmc, sizeof(pmc)))
+                ramMb = int(pmc.WorkingSetSize / (1024 * 1024));
+            CloseHandle(h);
+
+            double cpuPct = 0.0;
+            if (elapsedMs > 0 && prevProcTime.contains(pe.th32ProcessID)) {
+                const quint64 delta = procTicks >= prevProcTime[pe.th32ProcessID] ? (procTicks - prevProcTime[pe.th32ProcessID]) : 0;
+                // 100ns ticks -> ms = delta / 10000.0
+                cpuPct = (double(delta) / 10000.0) / (double(elapsedMs) * cores) * 100.0;
+            }
+            QString name = QFileInfo(QString::fromWCharArray(pe.szExeFile)).completeBaseName();
+            if (!name.isEmpty()) name[0] = name[0].toUpper();
+            auto &slot = merged[name];
+            slot.name = name;
+            slot.cpu += cpuPct;
+            slot.ramMb += ramMb;
+        }
+        CloseHandle(snap);
+    }
+
+    prevProcTime = std::move(nextTimes);
+    prevProcTick = now;
+
+    QList<Row> rows = merged.values();
+    std::sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) {
+        if (std::abs(a.cpu - b.cpu) > 0.3) return a.cpu > b.cpu;
+        return a.ramMb > b.ramMb;
+    });
+
+    QVariantList out;
+    const int limit = qMin(6, int(rows.size()));
+    for (int i = 0; i < limit; ++i) {
+        out << QVariantMap{
+            {"name", rows[i].name},
+            {"cpu", std::round(qBound(0.0, rows[i].cpu, 100.0) * 10.0) / 10.0},
+            {"ramMb", rows[i].ramMb}
+        };
+    }
+    cachedProcesses = out;
+    return out;
+}
+
+void Telemetry::sampleNetwork(QVariantMap &metrics, bool demo) {
+    if (demo) {
+        metrics["netDownBps"] = 1850000.0;
+        metrics["netUpBps"] = 240000.0;
+        metrics["netDownTotal"] = 482000000.0;
+        metrics["netUpTotal"] = 64000000.0;
+        return;
+    }
+    const auto [rx, tx] = readNetOctets();
+    const qint64 now = qint64(GetTickCount64());
+    if (!netPrimed) {
+        netPrimed = true;
+        baseInBytes = prevInBytes = rx;
+        baseOutBytes = prevOutBytes = tx;
+        prevNetTick = now;
+        metrics["netDownBps"] = 0.0;
+        metrics["netUpBps"] = 0.0;
+        metrics["netDownTotal"] = 0.0;
+        metrics["netUpTotal"] = 0.0;
+        return;
+    }
+    const qint64 elapsed = now - prevNetTick;
+    if (elapsed >= 200) {
+        metrics["netDownBps"] = computeRate(rx, prevInBytes, elapsed);
+        metrics["netUpBps"] = computeRate(tx, prevOutBytes, elapsed);
+        prevInBytes = rx;
+        prevOutBytes = tx;
+        prevNetTick = now;
+    }
+    metrics["netDownTotal"] = double(rx >= baseInBytes ? rx - baseInBytes : 0);
+    metrics["netUpTotal"] = double(tx >= baseOutBytes ? tx - baseOutBytes : 0);
+}
+
+void Telemetry::sampleInto(QVariantMap &metrics, bool demo, bool detailed) {
+    metrics["gpuName"] = gpuName;
+    metrics["gpuVramGb"] = gpuVramGb;
+    metrics["gpu"] = demo ? 14 : (detailed ? sampleGpu() : metrics.value("gpu", sampleGpu()));
+    const qint64 now = qint64(GetTickCount64());
+    if (cachedDisks.isEmpty() || (now - lastDiskTick) >= 10000) {
+        cachedDisks = listDisks();
+        lastDiskTick = now;
+    }
+    metrics["disks"] = cachedDisks;
+    metrics["layout"] = demo ? QStringLiteral("RU") : currentKbLayout();
+    metrics["capsLock"] = !demo && ((GetKeyState(VK_CAPITAL) & 1) != 0);
+    metrics["numLock"] = !demo && ((GetKeyState(VK_NUMLOCK) & 1) != 0);
+    metrics["keepAwake"] = awake;
+    if (demo && !metrics.contains("brightness")) metrics["brightness"] = 78;
+    sampleNetwork(metrics, demo);
+    if (detailed || demo) {
+        sampleSensors(metrics, demo);
+        metrics["processes"] = sampleProcesses(demo);
+    } else if (!metrics.contains("cpuTemp")) {
+        metrics["gpuVramUsedGb"] = sampleVramUsedGb();
+        metrics["cpuTemp"] = cachedCpuTemp;
+        metrics["gpuTemp"] = cachedGpuTemp;
+        metrics["fanRpm"] = cachedFanRpm;
+        metrics["gpuFanPct"] = cachedGpuFanPct;
+    }
+}
+
+QVariantList Telemetry::audioDevices(bool demo) const {
+    if (demo) {
+        return {
+            QVariantMap{{"id", "demo-1"}, {"name", "Динамики (Realtek Audio)"}, {"active", true}},
+            QVariantMap{{"id", "demo-2"}, {"name", "Наушники (USB Audio)"}, {"active", false}},
+        };
+    }
+    return enumAudioEndpoints(eRender);
+}
+
+QVariantList Telemetry::audioInputDevices(bool demo) const {
+    if (demo) {
+        return {
+            QVariantMap{{"id", "mic-1"}, {"name", "Микрофон (USB Studio)"}, {"active", true}},
+            QVariantMap{{"id", "mic-2"}, {"name", "Встроенный микрофон"}, {"active", false}},
+        };
+    }
+    return enumAudioEndpoints(eCapture);
 }
 
 bool Telemetry::selectOutput(const QString &id) {
     ComPtr<AudioPolicy> policy;
-    return SUCCEEDED(CoCreateInstance(__uuidof(PolicyClient), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&policy))) &&
-           SUCCEEDED(policy->SetDefaultEndpoint(reinterpret_cast<LPCWSTR>(id.utf16()), eMultimedia));
+    if (FAILED(CoCreateInstance(__uuidof(PolicyClient), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&policy)))) return false;
+    const auto wide = reinterpret_cast<LPCWSTR>(id.utf16());
+    const bool ok = SUCCEEDED(policy->SetDefaultEndpoint(wide, eMultimedia));
+    policy->SetDefaultEndpoint(wide, eConsole);
+    return ok;
 }
 
-int Telemetry::brightness(int target) {
+bool Telemetry::selectInput(const QString &id) {
+    ComPtr<AudioPolicy> policy;
+    if (FAILED(CoCreateInstance(__uuidof(PolicyClient), nullptr, CLSCTX_ALL, IID_PPV_ARGS(&policy)))) return false;
+    const auto wide = reinterpret_cast<LPCWSTR>(id.utf16());
+    const bool ok = SUCCEEDED(policy->SetDefaultEndpoint(wide, eCommunications));
+    policy->SetDefaultEndpoint(wide, eMultimedia);
+    policy->SetDefaultEndpoint(wide, eConsole);
+    return ok;
+}
+
+int Telemetry::brightness(int target, HMONITOR monitor) {
     target = qBound(-1, target, 100);
-    HMONITOR mon = MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    HMONITOR mon = monitor ? monitor : MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
     DWORD count = 0;
     if (mon && GetNumberOfPhysicalMonitorsFromHMONITOR(mon, &count) && count) {
         std::vector<PHYSICAL_MONITOR> mons(count);
@@ -460,5 +751,7 @@ bool Telemetry::test() {
     if (std::abs(computeRate(2000, 1000, 500) - 2000.0) > 0.1) return false;
     if (computeRate(100, 500, 500) != 0.0 || computeRate(500, 100, 0) != 0.0) return false;
     if (listDisks().isEmpty()) return false;
+    Telemetry t;
+    if (t.sampleProcesses(false).isEmpty()) return false;
     return true;
 }

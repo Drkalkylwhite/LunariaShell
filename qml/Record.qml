@@ -6,15 +6,21 @@ Item {
     property var samples: []
     readonly property var song: services.media
     readonly property real progress: song.duration > 0 ? Math.min(1, Math.max(0, song.position / song.duration)) : 0
-    readonly property bool moving: (panel.visible || bar.locked) && visible && !!song.playing && services.state.motion
+    readonly property bool moving: (panel.visible || bar.locked) && visible && !!song.playing && services.state.motion && !services.state.gameMode
     property real phase: 0
+    property real spin: 0
     NumberAnimation on phase {
         from: 0; to: 2*Math.PI; loops: Animation.Infinite; duration: 2000
         running: disc.moving && !disc.radial
     }
+    NumberAnimation on spin {
+        from: 0; to: 360; loops: Animation.Infinite; duration: 24000
+        running: disc.moving
+    }
     Canvas {
         anchors.fill: parent
         property color ink: theme.primary
+        property color accent: theme.tertiary
         property real angle: disc.phase
         property real percent: disc.progress
         property var levels: disc.samples
@@ -29,14 +35,16 @@ Item {
             c.reset(); c.translate(mid,mid); c.lineCap="round"
             if(disc.radial) {
                 const n=48
-                c.lineWidth=5; c.strokeStyle=ink
-                c.beginPath()
+                c.lineWidth=4.5
                 for(let i=0;i<n;++i) {
                     const amplitude=levels[n-1-i] || 0
-                    c.moveTo(0,-mid*0.67); c.lineTo(0,-mid*(0.71+0.27*amplitude))
+                    c.strokeStyle = amplitude > 0.55 ? accent : ink
+                    c.beginPath()
+                    c.moveTo(0,-mid*0.66)
+                    c.lineTo(0,-mid*(0.70+0.28*amplitude))
+                    c.stroke()
                     c.rotate(Math.PI*2/n)
                 }
-                c.stroke()
             } else {
                 const start=-Math.PI, end=start+Math.PI*percent, radius=mid-7
                 c.lineWidth=6
@@ -55,11 +63,15 @@ Item {
             }
         }
     }
+    // Rotating album cover art with subtle beat pulse (matching Caelestia CoverVisualiser)
     Rectangle {
         anchors.centerIn: parent
         width: disc.radial ? parent.width*0.60 : parent.width-34
         height: width; radius: width/2
         color: theme.hover
+        rotation: disc.spin
+        scale: disc.moving ? (1.0 + Math.min(0.05, (services.peak || 0) * 0.08)) : 1.0
+        Behavior on scale { Motion { kind: Motion.Fast; factor: 0.5 } }
         Repeater {
             model: 4
             Rectangle {

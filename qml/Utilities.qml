@@ -4,10 +4,10 @@ Item {
     id: root
     readonly property bool awake: !!bar.stats.keepAwake
     readonly property bool hasBrightness: (bar.stats.brightness ?? -1) >= 0
-    readonly property int panelHeight: hasBrightness ? 472 : 416
+    readonly property int panelHeight: hasBrightness ? 524 : 468
 
     Column {
-        x: 20; y: 18; width: parent.width - 40; spacing: 12
+        x: 20; y: 18; width: parent.width - 40; spacing: 10
 
         Row {
             width: parent.width; spacing: 8
@@ -19,16 +19,16 @@ Item {
             Action { glyph: "close"; hint: "Закрыть"; base: theme.card; onClicked: panel.dismiss() }
         }
 
-        // Idle inhibit card (analog of Caelestia utilities/cards/IdleInhibit.qml)
+        // Idle inhibit card
         Rectangle {
-            width: parent.width; height: 66; radius: 22
+            width: parent.width; height: 64; radius: 22
             color: root.awake ? Qt.alpha(theme.primary, 0.22) : theme.card
             border.width: root.awake ? 1 : 0
             border.color: Qt.alpha(theme.primary, 0.55)
             Behavior on color { ColorAnimation { duration: 150 } }
             Rectangle {
                 x: 14; anchors.verticalCenter: parent.verticalCenter
-                width: 40; height: 40; radius: 20
+                width: 38; height: 38; radius: 19
                 color: root.awake ? theme.primary : theme.hover
                 Icon {
                     anchors.centerIn: parent
@@ -37,7 +37,7 @@ Item {
                 }
             }
             Column {
-                x: 66; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 134; spacing: 2
+                x: 64; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 130; spacing: 2
                 Label {
                     width: parent.width; text: "Не усыплять экран"
                     font.pixelSize: 15; font.weight: Font.DemiBold
@@ -64,7 +64,7 @@ Item {
             }
         }
 
-        // Brightness slider (DDC/CI physical monitor brightness)
+        // Brightness slider (DDC/CI per-monitor or WMI laptop panel)
         Rectangle {
             visible: root.hasBrightness
             width: parent.width; height: 46; radius: 18; color: theme.card
@@ -79,8 +79,8 @@ Item {
                 }
                 MouseArea {
                     anchors.fill: parent; cursorShape: Qt.PointingHandCursor
-                    onPressed: mouse => systemBridge.setBrightness(Math.round(100 * mouse.x / width))
-                    onPositionChanged: mouse => { if (pressed) systemBridge.setBrightness(Math.round(100 * mouse.x / width)) }
+                    onPressed: mouse => systemBridge.setBrightness(Math.round(100 * mouse.x / width), bar)
+                    onPositionChanged: mouse => { if (pressed) systemBridge.setBrightness(Math.round(100 * mouse.x / width), bar) }
                 }
             }
             Label {
@@ -90,48 +90,60 @@ Item {
             }
         }
 
-        // Capture actions (Custom Caelestia Snipping Overlay / Screen Record)
+        // Capture actions
         Row {
             width: parent.width; spacing: 8
             Action {
-                width: (parent.width - 8) / 2; height: 48; base: theme.card
+                width: (parent.width - 8) / 2; height: 46; base: theme.card
                 glyph: "crop"; caption: "Скриншот"; ink: theme.secondary
                 onClicked: { panel.hide(); captureBridge.begin() }
             }
             Action {
-                width: (parent.width - 8) / 2; height: 48; base: theme.card
+                width: (parent.width - 8) / 2; height: 46; base: theme.card
                 glyph: "videocam"; caption: "Запись экрана"; ink: theme.tertiary
                 onClicked: { panel.hide(); services.shortcut("record") }
             }
         }
 
-        // Quick toggles grid (analog of Caelestia utilities/cards/Toggles.qml)
+        // Quick toggles grid (including Game Mode from Caelestia utilities/cards/Toggles.qml)
         Grid {
             width: parent.width; columns: 2; spacing: 8
             Action {
-                width: (parent.width - 8) / 2; height: 46; base: theme.card
+                width: (parent.width - 8) / 2; height: 44; base: theme.card
+                chosen: !!services.state.gameMode
+                glyph: "sports_esports"; caption: "Игровой режим"
+                onClicked: services.option("gameMode", !services.state.gameMode)
+            }
+            Action {
+                width: (parent.width - 8) / 2; height: 44; base: theme.card
                 chosen: !services.state.banners
                 glyph: services.state.banners ? "notifications_active" : "notifications_off"
                 caption: "Не беспокоить"
                 onClicked: services.option("banners", !services.state.banners)
             }
             Action {
-                width: (parent.width - 8) / 2; height: 46; base: theme.card
+                width: (parent.width - 8) / 2; height: 44; base: theme.card
                 chosen: !!services.state.light
                 glyph: services.state.light ? "light_mode" : "dark_mode"
                 caption: services.state.light ? "Светлая тема" : "Тёмная тема"
                 onClicked: services.option("light", !services.state.light)
             }
             Action {
-                width: (parent.width - 8) / 2; height: 46; base: theme.card
+                width: (parent.width - 8) / 2; height: 44; base: theme.card
                 chosen: tiler.enabled
                 glyph: "auto_awesome_mosaic"; caption: "Автотайлинг"
                 onClicked: tiler.enabled = !tiler.enabled
             }
             Action {
-                width: (parent.width - 8) / 2; height: 46; base: theme.card
+                width: (parent.width - 8) / 2; height: 44; base: theme.card
                 glyph: "nightlight"; caption: "Ночной свет"; ink: theme.tertiary
                 onClicked: { panel.hide(); systemBridge.settings("nightlight") }
+            }
+            Action {
+                width: (parent.width - 8) / 2; height: 44; base: theme.card
+                chosen: !!services.state.frame
+                glyph: "rounded_corner"; caption: "Рамка экрана"
+                onClicked: services.option("frame", !services.state.frame)
             }
         }
 
@@ -150,9 +162,8 @@ Item {
             }
             Action {
                 width: (parent.width - 16) / 3; height: 40; base: theme.card
-                chosen: !!services.state.frame
-                glyph: "rounded_corner"; caption: "Рамка"
-                onClicked: services.option("frame", !services.state.frame)
+                glyph: "headphones"; caption: "Звук"; ink: theme.tertiary
+                onClicked: { bar.showPage("audio") }
             }
         }
     }

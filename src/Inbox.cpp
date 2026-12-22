@@ -8,6 +8,7 @@
 #include "Inbox.h"
 #include <QSettings>
 #include <QDateTime>
+#include <QSet>
 #include <QtConcurrentRun>
 
 namespace {
@@ -57,7 +58,7 @@ QVariantMap fetch(const QStringList &remove) {
 Inbox::Inbox(bool preview) : demo(preview) {
     UINT32 length=0;
     packaged=GetCurrentPackageFullName(&length,nullptr)==ERROR_INSUFFICIENT_BUFFER;
-    timer.setInterval(2400);
+    timer.setInterval(2000);
     connect(&timer,&QTimer::timeout,this,&Inbox::refresh);
     connect(&job,&QFutureWatcher<QVariantMap>::finished,this,[this] {
         if (!connected) return;
@@ -74,18 +75,29 @@ Inbox::Inbox(bool preview) : demo(preview) {
             return;
         }
         auto next=response["items"].toList();
+        QVariantMap newest;
         bool arrived=false;
         if (!initial) {
             QSet<QString> previous;
             for (const auto &row : std::as_const(items)) previous.insert(row.toMap()["key"].toString());
-            for (const auto &row : std::as_const(next))
-                if (!previous.contains(row.toMap()["key"].toString())) { arrived=true; break; }
+            for (const auto &row : std::as_const(next)) {
+                const auto m = row.toMap();
+                if (!previous.contains(m["key"].toString())) {
+                    arrived = true;
+                    newest = m;
+                    break;
+                }
+            }
         }
         initial=false;
         if (next!=items || !status.isEmpty()) {
             items=next; status.clear(); emit changed();
         }
-        if (arrived) emit received();
+        if (arrived) {
+            emit received();
+            if (!newest.isEmpty())
+                emit toastArrived(newest["app"].toString(), newest["title"].toString(), newest["detail"].toString());
+        }
         if (!pending.isEmpty()) load();
     });
     if (demo) {
@@ -100,7 +112,7 @@ Inbox::Inbox(bool preview) : demo(preview) {
         connected=true;
         return;
     }
-    if (!packaged) status="Для уведомлений приложений запустите версию MSIX";
+    if (!packaged) status="Для уведомлений других приложений Windows используйте пакет MSIX (или откройте Центр Windows)";
     else if (prefs().value("enabled",false).toBool()) {
         try {
             if (UserNotificationListener::Current().GetAccessStatus()==Access::Allowed) enable();
@@ -110,7 +122,6 @@ Inbox::Inbox(bool preview) : demo(preview) {
 
 void Inbox::request() {
     if (demo || !packaged || connected) return;
-    // Consent must be initiated on the UI thread. Poll completion without blocking Qt.
     try {
         auto operation=UserNotificationListener::Current().RequestAccessAsync();
         status="Ожидание разрешения Windows"; emit changed();

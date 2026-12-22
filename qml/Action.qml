@@ -12,13 +12,14 @@ Rectangle {
     signal scrolled(int delta)
     implicitWidth: caption ? content.width + 28 : 38
     implicitHeight: 38
-    radius: hit.pressed ? Math.min(height*0.32,14) : height / 2
-    Behavior on radius { Motion { kind: Motion.Fast } }
+    // M3 expressive radius morphing from Caelestia ButtonBase.qml: round -> 12px checked -> 8px pressed
+    radius: hit.pressed ? 8 : chosen ? Math.min(height / 2, 12) : height / 2
+    Behavior on radius { Motion { kind: Motion.DefaultEffect } }
     color: chosen ? ink : hit.containsMouse ? theme.hover : base
     scale: hit.pressed ? 0.94 : 1
     opacity: enabled ? 1 : 0.42
     Behavior on scale { Motion { kind: Motion.Fast } }
-    Behavior on color { ColorAnimation { duration: services.state.motion ? 140 : 0 } }
+    Behavior on color { ColorAnimation { duration: services.state.motion && !services.state.gameMode ? 180 : 0 } }
     Accessible.role: Accessible.Button
     Accessible.name: hint
     Accessible.onPressAction: clicked()

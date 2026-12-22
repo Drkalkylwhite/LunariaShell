@@ -3,6 +3,7 @@
 #include <QDateTime>
 #include <QImageReader>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QNetworkReply>
 #include <QPainter>
 #include <QPainterPath>
@@ -12,6 +13,8 @@
 #include <QtConcurrentRun>
 #include <QProcess>
 #include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <windows.h>
 #include <commdlg.h>
 #include <shellapi.h>
@@ -43,7 +46,6 @@ bool sendSequence(const QList<KeyStep> &steps) {
     for (const auto &s : steps) {
         if (!sendKey(s.vk, s.up)) { ok = false; break; }
     }
-    // Always guarantee modifiers are released even on partial failure.
     sendKey(VK_CONTROL, true);
     sendKey(VK_LWIN, true);
     return ok;
@@ -103,8 +105,6 @@ constexpr SchemePreset kSchemes[] = {
 };
 
 QPair<int,int> desktops() {
-    // Read the two GUID blobs without QSettings' QVariant deserialization.
-    // Check SessionInfo\<SessionId>\VirtualDesktops first (Windows 11), then fallback to Explorer\VirtualDesktops.
     auto binary = [](const QString &subkey, const wchar_t *name) {
         DWORD size = 0;
         const auto wide = reinterpret_cast<LPCWSTR>(subkey.utf16());
@@ -150,12 +150,65 @@ double soundLevel() {
     if (meter) meter->GetPeakValue(&level);
     return level;
 }
+
+QImage captureWindowThumbnail(HWND hwnd) {
+    if (!hwnd || !IsWindow(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd)) return {};
+    RECT rc{};
+    if (!GetWindowRect(hwnd, &rc)) return {};
+    const int w = rc.right - rc.left;
+    const int h = rc.bottom - rc.top;
+    if (w < 16 || h < 16 || w > 8192 || h > 8192) return {};
+    HDC screen = GetDC(nullptr);
+    HDC mem = CreateCompatibleDC(screen);
+    HBITMAP bmp = CreateCompatibleBitmap(screen, w, h);
+    auto old = SelectObject(mem, bmp);
+    const BOOL ok = PrintWindow(hwnd, mem, PW_RENDERFULLCONTENT);
+    SelectObject(mem, old);
+    QImage img = ok ? QImage::fromHBITMAP(bmp) : QImage();
+    DeleteObject(bmp);
+    DeleteDC(mem);
+    ReleaseDC(nullptr, screen);
+    if (img.isNull()) return {};
+    return img.scaled(280, 160, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+}
+
+QVariantList parseLrcText(const QString &raw, bool &syncedOut) {
+    QVariantList lines;
+    static const QRegularExpression rx(R"(\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*))");
+    bool hasTimed = false;
+    for (const auto &rawLine : raw.split('\n')) {
+        auto m = rx.match(rawLine);
+        if (m.hasMatch()) {
+            hasTimed = true;
+            const double sec = m.captured(1).toInt() * 60.0 + m.captured(2).toDouble();
+            const auto text = m.captured(3).trimmed();
+            if (!text.isEmpty()) lines << QVariantMap{{"time", sec}, {"text", text}};
+        }
+    }
+    if (hasTimed) {
+        syncedOut = true;
+        return lines;
+    }
+    syncedOut = false;
+    for (const auto &rawLine : raw.split('\n')) {
+        const auto text = rawLine.trimmed();
+        if (!text.isEmpty()) lines << QVariantMap{{"time", -1.0}, {"text", text}};
+    }
+    return lines;
+}
 }
 
 QImage Icons::requestImage(const QString &id, QSize *size, const QSize &) {
-    auto hwnd = reinterpret_cast<HWND>(id.toULongLong());
     QImage image;
-    if (id.startsWith("app/")) {
+    if (id.startsWith("thumb/")) {
+        const auto clean = id.mid(6).section('?', 0, 0);
+        auto hwnd = reinterpret_cast<HWND>(clean.toULongLong());
+        image = captureWindowThumbnail(hwnd);
+        if (image.isNull() && IsWindow(hwnd)) {
+            auto icon = reinterpret_cast<HICON>(GetClassLongPtrW(hwnd, GCLP_HICON));
+            if (icon) image = QImage::fromHICON(icon);
+        }
+    } else if (id.startsWith("app/")) {
         const auto path = paths.value(id.mid(4).toInt());
         if (!path.isEmpty()) {
             const HRESULT com = CoInitializeEx(nullptr,COINIT_MULTITHREADED);
@@ -167,20 +220,23 @@ QImage Icons::requestImage(const QString &id, QSize *size, const QSize &) {
             }
             if (SUCCEEDED(com)) CoUninitialize();
         }
-    } else if (IsWindow(hwnd)) {
-        auto icon = reinterpret_cast<HICON>(GetClassLongPtrW(hwnd, GCLP_HICON));
-        if (icon) image = QImage::fromHICON(icon);
-        if (image.isNull()) {
-            DWORD pid = 0;
-            GetWindowThreadProcessId(hwnd, &pid);
-            auto process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
-            if (process) {
-                wchar_t path[4096]; DWORD n = 4096;
-                if (QueryFullProcessImageNameW(process,0,path,&n) && ExtractIconExW(path,0,&icon,nullptr,1) == 1 && icon) {
-                    image = QImage::fromHICON(icon);
-                    DestroyIcon(icon);
+    } else {
+        auto hwnd = reinterpret_cast<HWND>(id.toULongLong());
+        if (IsWindow(hwnd)) {
+            auto icon = reinterpret_cast<HICON>(GetClassLongPtrW(hwnd, GCLP_HICON));
+            if (icon) image = QImage::fromHICON(icon);
+            if (image.isNull()) {
+                DWORD pid = 0;
+                GetWindowThreadProcessId(hwnd, &pid);
+                auto process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+                if (process) {
+                    wchar_t path[4096]; DWORD n = 4096;
+                    if (QueryFullProcessImageNameW(process,0,path,&n) && ExtractIconExW(path,0,&icon,nullptr,1) == 1 && icon) {
+                        image = QImage::fromHICON(icon);
+                        DestroyIcon(icon);
+                    }
+                    CloseHandle(process);
                 }
-                CloseHandle(process);
             }
         }
     }
@@ -191,8 +247,12 @@ QImage Icons::requestImage(const QString &id, QSize *size, const QSize &) {
 
 Services::Services(bool preview)
     : prefs(QSettings::IniFormat,QSettings::UserScope,"CaelestiaWin","Shell"), demo(preview) {
-    for (const auto key : {"frame","dock","dynamic","motion","osd","banners","desktopClock"})
+    for (const auto key : {"frame","dock","dynamic","motion","osd","banners","desktopClock","autoGameMode","clipboardHistory"})
         state[key] = preview || prefs.value(key,true).toBool();
+    state["gameMode"] = false;
+    state["clipboardPersist"] = !preview && prefs.value("clipboardPersist", false).toBool();
+    state["barPosition"] = preview ? QStringLiteral("left") : prefs.value("barPosition", "left").toString();
+    state["backdrop"] = preview ? QStringLiteral("solid") : prefs.value("backdrop", "solid").toString();
     state["pins"]=preview ? QStringList{} : prefs.value("pins").toStringList();
     state["traySort"]=preview ? false : prefs.value("traySort",false).toBool();
     specBands.reserve(Spectrum::kBands);
@@ -202,6 +262,7 @@ Services::Services(bool preview)
     state["light"] = !preview && prefs.value("light",false).toBool();
     state["scheme"] = preview ? QStringLiteral("dynamic") : prefs.value("scheme","dynamic").toString();
     state["city"] = preview ? QStringLiteral("Кавасаки") : prefs.value("city","").toString();
+    if (!preview) customColors = prefs.value("customColors").toMap();
     const auto avatarFile = QFileInfo(prefs.fileName()).dir().filePath("avatar.png");
     state["avatar"] = !preview && QFileInfo::exists(avatarFile)
         ? QUrl::fromLocalFile(avatarFile).toString() + "?" + QString::number(QFileInfo(avatarFile).lastModified().toMSecsSinceEpoch())
@@ -224,6 +285,21 @@ Services::Services(bool preview)
             days << QVariantMap{{"date", today.addDays(i).toString(Qt::ISODate)},
                                 {"code", codes[i]}, {"min", mins[i]}, {"max", maxs[i]}};
         weather["forecast"] = days;
+        media = QVariantMap{
+            {"sessionId", "demo-spotify"},
+            {"playerLabel", "Spotify"},
+            {"title", "Midnight City"},
+            {"album", "Hurry Up, We're Dreaming"},
+            {"artist", "M83"},
+            {"playing", true},
+            {"canSeek", true},
+            {"position", 94},
+            {"duration", 243},
+            {"players", QVariantList{
+                QVariantMap{{"id", "demo-spotify"}, {"label", "Spotify"}, {"playing", true}},
+                QVariantMap{{"id", "demo-ytm"}, {"label", "YT Music"}, {"playing", false}}
+            }}
+        };
     }
     connect(&track,&QFutureWatcher<QVariantMap>::finished,this,[this] {
         auto latest = track.result();
@@ -289,6 +365,7 @@ void Services::palette() {
     using material_color_utilities::Hct;
     double hue = 274;
     double primaryChroma = 48;
+    double wallLum = 0.25;
     const auto schemeId = state.value("scheme", "dynamic").toString();
     bool useWallpaper = state["dynamic"].toBool() && schemeId == "dynamic";
     if (!useWallpaper) {
@@ -302,33 +379,63 @@ void Services::palette() {
     }
     if (useWallpaper && !lastWallpaper.isEmpty()) {
         QImageReader reader(lastWallpaper);
-        reader.setScaledSize({72,72});
+        reader.setScaledSize({96, 96});
         auto image = reader.read();
         if (!image.isNull()) {
-            image = image.scaled(72,72);
-            std::array<double,36> votes{};
-            for (int y=0;y<72;y++) for (int x=0;x<72;x++) {
-                auto p = image.pixelColor(x,y);
-                if (p.hslSaturation() < 30 || p.lightness() < 18 || p.lightness() > 235) continue;
-                votes[p.hslHue()/10] += p.hslSaturationF() * (1-std::abs(p.lightnessF()-.5));
+            image = image.scaled(96, 96, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+            std::array<double, 72> votes{};
+            double lumSum = 0.0;
+            for (int y = 0; y < 96; ++y) {
+                for (int x = 0; x < 96; ++x) {
+                    const auto p = image.pixelColor(x, y);
+                    const double r = p.redF(), g = p.greenF(), b = p.blueF();
+                    lumSum += std::sqrt(0.299 * r * r + 0.587 * g * g + 0.114 * b * b);
+                    if (p.hslSaturation() < 28 || p.lightness() < 20 || p.lightness() > 235) continue;
+                    const int bin = qBound(0, p.hslHue() / 5, 71);
+                    const double weight = std::pow(p.hslSaturationF(), 1.35) * (1.0 - std::abs(p.lightnessF() - 0.52));
+                    votes[bin] += weight;
+                }
             }
-            auto best = std::max_element(votes.begin(),votes.end());
-            if (*best > 0) hue = Hct(QColor::fromHsl(int(best-votes.begin())*10+5,175,135).rgb()).get_hue();
+            wallLum = lumSum / (96.0 * 96.0);
+            auto best = std::max_element(votes.begin(), votes.end());
+            if (*best > 0) {
+                const int bestHue = int(best - votes.begin()) * 5 + 2;
+                const Hct hct(QColor::fromHsl(bestHue, 185, 138).rgb());
+                hue = hct.get_hue();
+                primaryChroma = qBound(36.0, hct.get_chroma(), 58.0);
+            }
         }
     }
     const bool light = state["light"].toBool();
-    auto tone = [&](double offset,double chroma,int dark,int bright) {
-        return QColor::fromRgb(Hct(std::fmod(hue+offset+360,360.),chroma,light ? bright : dark).ToInt()).name();
+    auto tone = [&](double offset, double chroma, int dark, int bright) {
+        return QColor::fromRgb(Hct(std::fmod(hue + offset + 360.0, 360.0), chroma, light ? bright : dark).ToInt()).name();
     };
-    state["bg"] = tone(0,9,7,97);
-    state["card"] = tone(0,11,13,92);
-    state["hover"] = tone(0,16,22,84);
-    state["primary"] = tone(0,primaryChroma,81,37);
-    state["secondary"] = tone(-65,31,83,34);
-    state["tertiary"] = tone(60,35,81,38);
-    state["text"] = tone(0,5,92,12);
-    state["dim"] = tone(0,10,72,41);
+    state["wallLum"] = std::round(wallLum * 100.0) / 100.0;
+    state["bg"] = tone(0, 8, 7, 98);
+    state["surfaceLow"] = tone(0, 9, 10, 95);
+    state["card"] = tone(0, 11, 13, 92);
+    state["surfaceHigh"] = tone(0, 13, 17, 88);
+    state["hover"] = tone(0, 16, 22, 84);
+    state["primary"] = tone(0, primaryChroma, 81, 38);
+    state["onPrimary"] = tone(0, primaryChroma, 20, 98);
+    state["primaryContainer"] = tone(0, primaryChroma * 0.72, 28, 90);
+    state["onPrimaryContainer"] = tone(0, primaryChroma * 0.65, 90, 15);
+    state["secondary"] = tone(-65, 31, 82, 35);
+    state["secondaryContainer"] = tone(-65, 24, 28, 88);
+    state["tertiary"] = tone(60, 35, 81, 38);
+    state["tertiaryContainer"] = tone(60, 26, 28, 88);
+    state["outline"] = tone(0, 10, 58, 48);
+    state["outlineVariant"] = tone(0, 10, 28, 78);
+    state["text"] = tone(0, 5, 92, 12);
+    state["dim"] = tone(0, 10, 72, 41);
     state["danger"] = light ? "#af2420" : "#ffb4ab";
+
+    if (schemeId == "custom" && !customColors.isEmpty()) {
+        for (auto it = customColors.cbegin(); it != customColors.cend(); ++it) {
+            if (QColor::isValidColorName(it.value().toString()))
+                state[it.key()] = it.value().toString();
+        }
+    }
     emit changed();
 }
 
@@ -341,7 +448,7 @@ QVariantList Services::schemes() const {
 }
 
 void Services::setScheme(QString id) {
-    bool valid = false;
+    bool valid = (id == "custom");
     for (const auto &p : kSchemes) if (id == QLatin1String(p.id)) valid = true;
     if (!valid) return;
     state["scheme"] = id;
@@ -351,6 +458,89 @@ void Services::setScheme(QString id) {
         if (!demo) prefs.setValue("dynamic", true);
     }
     palette();
+}
+
+bool Services::exportTheme(const QString &filePath) {
+    if (filePath.isEmpty()) return false;
+    QJsonObject colors;
+    for (const auto key : {"bg","surfaceLow","card","surfaceHigh","hover","primary","onPrimary",
+                           "primaryContainer","secondary","tertiary","outline","outlineVariant","text","dim","danger"})
+        colors[key] = state.value(key).toString();
+    QJsonObject root{
+        {"name", "LunariaShell Theme"},
+        {"version", "0.7.0"},
+        {"scheme", state.value("scheme").toString()},
+        {"light", state.value("light").toBool()},
+        {"dynamic", state.value("dynamic").toBool()},
+        {"backdrop", state.value("backdrop").toString()},
+        {"barPosition", state.value("barPosition").toString()},
+        {"frame", state.value("frame").toBool()},
+        {"colors", colors}
+    };
+    QFile file(filePath);
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+    file.write(QJsonDocument(root).toJson(QJsonDocument::Indented));
+    return true;
+}
+
+bool Services::importTheme(const QString &filePath) {
+    QFile file(filePath);
+    if (!file.open(QIODevice::ReadOnly)) return false;
+    const auto doc = QJsonDocument::fromJson(file.readAll());
+    if (!doc.isObject()) return false;
+    const auto root = doc.object();
+    if (root.contains("light")) option("light", root["light"].toBool());
+    if (root.contains("dynamic")) option("dynamic", root["dynamic"].toBool());
+    if (root.contains("backdrop")) option("backdrop", root["backdrop"].toString());
+    if (root.contains("barPosition")) option("barPosition", root["barPosition"].toString());
+    if (root.contains("frame")) option("frame", root["frame"].toBool());
+    if (root.contains("colors") && root["colors"].isObject()) {
+        QVariantMap map;
+        const auto obj = root["colors"].toObject();
+        for (auto it = obj.begin(); it != obj.end(); ++it) {
+            if (QColor::isValidColorName(it.value().toString()))
+                map[it.key()] = it.value().toString();
+        }
+        if (!map.isEmpty()) {
+            customColors = map;
+            if (!demo) prefs.setValue("customColors", customColors);
+            state["scheme"] = "custom";
+            if (!demo) prefs.setValue("scheme", "custom");
+            palette();
+            return true;
+        }
+    }
+    if (root.contains("scheme")) setScheme(root["scheme"].toString());
+    return true;
+}
+
+void Services::exportThemeDialog() {
+    if (demo) return;
+    wchar_t path[4096] = L"lunaria-theme.json";
+    OPENFILENAMEW dialog{sizeof(dialog)};
+    dialog.lpstrFile = path;
+    dialog.nMaxFile = 4096;
+    dialog.lpstrFilter = L"Тема LunariaShell (*.json)\0*.json\0";
+    dialog.lpstrDefExt = L"json";
+    dialog.Flags = OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR;
+    if (GetSaveFileNameW(&dialog)) {
+        const bool ok = exportTheme(QString::fromWCharArray(path));
+        emit notice(ok ? "Тема экспортирована" : "Не удалось сохранить тему");
+    }
+}
+
+void Services::importThemeDialog() {
+    if (demo) return;
+    wchar_t path[4096]{};
+    OPENFILENAMEW dialog{sizeof(dialog)};
+    dialog.lpstrFile = path;
+    dialog.nMaxFile = 4096;
+    dialog.lpstrFilter = L"Тема LunariaShell (*.json)\0*.json\0";
+    dialog.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
+    if (GetOpenFileNameW(&dialog)) {
+        const bool ok = importTheme(QString::fromWCharArray(path));
+        emit notice(ok ? "Тема импортирована" : "Неверный файл темы");
+    }
 }
 
 void Services::refreshWallpapers() {
@@ -403,7 +593,35 @@ void Services::option(QString key, QVariant value) {
         emit changed();
         return;
     }
-    if (!QStringList{"traySort","frame","dock","dynamic","light","motion","osd","banners","desktopClock","city"}.contains(key)) return;
+    if (key == "barPosition") {
+        const auto pos = value.toString();
+        if (!QStringList{"left","right","top","bottom"}.contains(pos)) return;
+        state[key] = pos;
+        if (!demo) prefs.setValue(key, pos);
+        emit changed();
+        return;
+    }
+    if (key == "backdrop") {
+        const auto mode = value.toString();
+        if (!QStringList{"solid","acrylic","mica"}.contains(mode)) return;
+        state[key] = mode;
+        if (!demo) prefs.setValue(key, mode);
+        emit changed();
+        return;
+    }
+    if (key == "gameMode") {
+        const bool on = value.toBool();
+        state[key] = on;
+        if (!demo) {
+            poll.setInterval(on ? 4000 : 1400);
+            if (on) { meter.stop(); fft.setActive(false); }
+            else if (listeners > 0) { fft.setActive(true); meter.start(35); }
+        }
+        emit changed();
+        return;
+    }
+    if (!QStringList{"traySort","frame","dock","dynamic","light","motion","osd","banners",
+                     "desktopClock","city","autoGameMode","clipboardHistory","clipboardPersist"}.contains(key)) return;
     state[key] = value;
     if (!demo) prefs.setValue(key,value);
     if (key == "dynamic" || key == "light") palette();
@@ -477,7 +695,6 @@ void Services::workspace(int index) {
     if (index < 0 || index >= effectiveCount || index == effectiveCurrent) return;
     const auto seq = planWorkspaceSwitch(effectiveCurrent, index, effectiveCount);
     if (seq.isEmpty()) return;
-    // Animate the pill immediately and hold off registry reconciliation until Explorer flushes CurrentVirtualDesktop.
     state["count"] = effectiveCount;
     state["current"] = index;
     settleUntil = qint64(GetTickCount64()) + 950;
@@ -495,6 +712,11 @@ bool Services::test() {
     const auto back = planWorkspaceSwitch(4, 2, 5);
     if (back.size() != 8 || back[2].vk != VK_LEFT || back[5].vk != VK_LEFT) return false;
     if (!planWorkspaceSwitch(2, 2, 5).isEmpty() || !planWorkspaceSwitch(0, 1, 1).isEmpty()) return false;
+    // Verify theme JSON export/import roundtrip in temp path
+    Services svc(true);
+    const auto tmp = QDir::temp().filePath("lunaria_theme_test.json");
+    if (!svc.exportTheme(tmp) || !svc.importTheme(tmp)) return false;
+    QFile::remove(tmp);
     return true;
 }
 
@@ -521,15 +743,32 @@ void Services::play(QString command) {
     track.setFuture(QtConcurrent::run(readTrack,command,media,activePlayerId));
 }
 
+void Services::seekMedia(double seconds) {
+    if (demo) {
+        media["position"] = qBound(0, qRound(seconds), qMax(1, media.value("duration").toInt()));
+        emit mediaChanged();
+        return;
+    }
+    play("seek:" + QString::number(qMax(0.0, seconds), 'f', 1));
+}
+
 void Services::selectPlayer(QString id) {
-    if (demo) return;
+    if (demo) {
+        media["sessionId"] = id;
+        for (const auto &p : media.value("players").toList()) {
+            const auto m = p.toMap();
+            if (m["id"].toString() == id) media["playerLabel"] = m["label"];
+        }
+        emit mediaChanged();
+        return;
+    }
     activePlayerId = id;
     play({});
 }
 
 void Services::listen(bool enabled) {
     listeners=qMax(0,listeners+(enabled ? 1 : -1));
-    if (listeners && !demo) {
+    if (listeners && !demo && !state["gameMode"].toBool()) {
         fft.setActive(true);
         meter.start(35);
     } else {
@@ -538,56 +777,81 @@ void Services::listen(bool enabled) {
     }
 }
 
+bool Services::loadLocalLyrics(const QString &title, const QString &artist) {
+    const auto musicDir = QStandardPaths::writableLocation(QStandardPaths::MusicLocation);
+    if (musicDir.isEmpty()) return false;
+    const QDir lrcDir(musicDir + "/lyrics");
+    if (!lrcDir.exists()) return false;
+    QStringList candidates;
+    if (!artist.isEmpty()) candidates << (artist + " - " + title + ".lrc") << (title + " - " + artist + ".lrc");
+    candidates << (title + ".lrc");
+    for (const auto &name : candidates) {
+        QFile f(lrcDir.filePath(name));
+        if (!f.exists() || !f.open(QIODevice::ReadOnly | QIODevice::Text)) continue;
+        bool synced = false;
+        const auto lines = parseLrcText(QString::fromUtf8(f.readAll()), synced);
+        if (!lines.isEmpty()) {
+            lyrics["lines"] = lines;
+            lyrics["synced"] = synced;
+            lyrics["source"] = "Локальный .lrc";
+            lyrics["status"] = "";
+            emit lyricsChanged();
+            return true;
+        }
+    }
+    return false;
+}
+
 void Services::requestLyrics() {
-    const auto title = media.value("title").toString();
-    const auto artist = media.value("artist").toString();
-    if (demo) return;
-    const auto key = title.trimmed() + "|" + artist.trimmed();
+    const auto title = media.value("title").toString().trimmed();
+    const auto artist = media.value("artist").toString().trimmed();
+    if (demo) {
+        lyrics["synced"] = true;
+        lyrics["source"] = "LRCLIB";
+        lyrics["status"] = "";
+        lyrics["lines"] = QVariantList{
+            QVariantMap{{"time", 0.0}, {"text", "Waiting in a car"}},
+            QVariantMap{{"time", 45.0}, {"text", "Waiting for a ride in the dark"}},
+            QVariantMap{{"time", 90.0}, {"text", "The night city grows"}},
+            QVariantMap{{"time", 120.0}, {"text", "Look at the horizon glow"}}
+        };
+        emit lyricsChanged();
+        return;
+    }
+    const auto key = title + "|" + artist;
     if (key == lastLyricsKey) return;
     lastLyricsKey = key;
     ++lyricsGen;
     lyrics.clear();
-    if (title.trimmed().isEmpty()) {
+    if (title.isEmpty()) {
         emit lyricsChanged();
         return;
     }
+    if (loadLocalLyrics(title, artist)) return;
     lyrics["status"] = "Поиск текста…";
     emit lyricsChanged();
     QUrl url("https://lrclib.net/api/get");
     QUrlQuery q;
-    q.addQueryItem("track_name", title.trimmed());
-    if (!artist.trimmed().isEmpty()) q.addQueryItem("artist_name", artist.trimmed());
+    q.addQueryItem("track_name", title);
+    if (!artist.isEmpty()) q.addQueryItem("artist_name", artist);
     url.setQuery(q);
     QNetworkRequest req(url);
     req.setTransferTimeout(8000);
-    req.setRawHeader("User-Agent", "LunariaShell/0.5 (Windows)");
+    req.setRawHeader("User-Agent", "LunariaShell/0.7 (Windows)");
     const int token = lyricsGen;
     auto reply = network.get(req);
     connect(reply, &QNetworkReply::finished, this, [this, reply, token] {
         reply->deleteLater();
         if (token != lyricsGen) return;
         const auto data = QJsonDocument::fromJson(reply->readAll()).toVariant().toMap();
-        QVariantList lines;
-        const auto synced = data["syncedLyrics"].toString();
-        if (!synced.isEmpty()) {
-            static const QRegularExpression rx(R"(\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*))");
-            for (const auto &rawLine : synced.split('\n')) {
-                auto m = rx.match(rawLine);
-                if (!m.hasMatch()) continue;
-                const double sec = m.captured(1).toInt() * 60.0 + m.captured(2).toDouble();
-                const auto text = m.captured(3).trimmed();
-                if (!text.isEmpty()) lines << QVariantMap{{"time", sec}, {"text", text}};
-            }
-            lyrics["synced"] = true;
-        } else {
-            const auto plain = data["plainLyrics"].toString();
-            for (const auto &rawLine : plain.split('\n')) {
-                const auto text = rawLine.trimmed();
-                if (!text.isEmpty()) lines << QVariantMap{{"time", -1.0}, {"text", text}};
-            }
-            lyrics["synced"] = false;
-        }
+        bool synced = false;
+        const auto syncedStr = data["syncedLyrics"].toString();
+        const auto lines = !syncedStr.isEmpty()
+            ? parseLrcText(syncedStr, synced)
+            : parseLrcText(data["plainLyrics"].toString(), synced);
+        lyrics["synced"] = synced;
         lyrics["lines"] = lines;
+        lyrics["source"] = lines.isEmpty() ? "" : "LRCLIB";
         lyrics["status"] = lines.isEmpty() ? "Текст не найден" : "";
         emit lyricsChanged();
     });

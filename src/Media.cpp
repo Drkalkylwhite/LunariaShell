@@ -43,18 +43,30 @@ QVariantMap readTrack(const QString &command, const QVariantMap &previous, const
         if (!session) session = manager.GetCurrentSession();
         if (!session && allSessions.Size() > 0) session = allSessions.GetAt(0);
         if (!session) return {};
+
         if (command == "play") session.TryTogglePlayPauseAsync().get();
-        if (command == "next") session.TrySkipNextAsync().get();
-        if (command == "previous") session.TrySkipPreviousAsync().get();
+        else if (command == "next") session.TrySkipNextAsync().get();
+        else if (command == "previous") session.TrySkipPreviousAsync().get();
+        else if (command.startsWith("seek:")) {
+            const double sec = command.mid(5).toDouble();
+            auto line = session.GetTimelineProperties();
+            const int64_t targetTicks = line.StartTime().count() + int64_t(sec * 10000000.0);
+            session.TryChangePlaybackPositionAsync(targetTicks).get();
+        }
+
         auto details = session.TryGetMediaPropertiesAsync().get();
         auto line = session.GetTimelineProperties();
-        result["sessionId"] = QString::fromWCharArray(session.SourceAppUserModelId().c_str());
+        auto pb = session.GetPlaybackInfo();
+        const auto sid = QString::fromWCharArray(session.SourceAppUserModelId().c_str());
+        result["sessionId"] = sid;
+        result["playerLabel"] = cleanAppLabel(sid);
         result["players"] = players;
         result["title"] = QString::fromWCharArray(details.Title().c_str());
         result["album"] = QString::fromWCharArray(details.AlbumTitle().c_str());
         result["artist"] = QString::fromWCharArray(details.Artist().c_str());
-        result["playing"] = session.GetPlaybackInfo().PlaybackStatus() ==
+        result["playing"] = pb.PlaybackStatus() ==
             GlobalSystemMediaTransportControlsSessionPlaybackStatus::Playing;
+        result["canSeek"] = pb.Controls() ? pb.Controls().IsPlaybackPositionEnabled() : false;
         result["position"] = int((line.Position()-line.StartTime()).count()/10000000);
         result["duration"] = int((line.EndTime()-line.StartTime()).count()/10000000);
         if (previous["title"] == result["title"] && previous["artist"] == result["artist"] &&

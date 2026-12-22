@@ -3,8 +3,12 @@ import QtQuick.Window
 
 Item {
     id: edges
-    readonly property bool available: !bar.fullscreen && !bar.locked && !captureBridge.active && !systemBridge.preview && bar.visible
-    readonly property int widthLeft: bar.x + bar.width
+    readonly property bool available: !bar.fullscreen && !bar.locked && !captureBridge.active && !systemBridge.preview && bar.visible && !services.state.gameMode
+    readonly property string barPos: services.state.barPosition || "left"
+    readonly property int widthLeft: barPos === "left" ? (bar.x + bar.width) : bar.originX
+    readonly property int widthRight: barPos === "right" ? bar.x : bar.rightEdge
+    readonly property int topBound: barPos === "top" ? (bar.y + bar.height) : bar.originY
+    readonly property int bottomBound: barPos === "bottom" ? bar.y : (bar.originY + bar.screen.height)
     readonly property int thickness: 10
     readonly property int overlay: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus | Qt.WindowTransparentForInput
     property string osdMode: "volume"
@@ -15,10 +19,10 @@ Item {
         osdMode = mode || "volume"
         hideTimer.restart()
     }
-    function announce(message) {
+    function announce(message, sender) {
         if (!available) return
         const id = ++toastSeq
-        toasts = [{ id: id, message: message, stamp: Date.now() }].concat(toasts).slice(0, 4)
+        toasts = [{ id: id, sender: sender || "LunariaShell", message: message, stamp: Date.now() }].concat(toasts).slice(0, 4)
         toastTick.restart()
     }
     function dismissToast(id) {
@@ -44,8 +48,8 @@ Item {
         width: 382
         height: Math.max(96, edges.toasts.length * 98)
         flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
-        x: bar.rightEdge - width - 16
-        y: bar.y + 18
+        x: edges.widthRight - width - 16
+        y: edges.topBound + 18
 
         Column {
             width: parent.width; spacing: 8
@@ -62,9 +66,8 @@ Item {
                     Behavior on x { enabled: !dragArea.pressed; Motion { kind: Motion.Fast } }
 
                     Icon { x: 18; y: 31; text: "notifications"; color: theme.tertiary }
-                    Label { x: 52; y: 14; text: "LunariaShell"; color: theme.primary; font.pixelSize: 12; font.weight: Font.DemiBold }
+                    Label { x: 52; y: 14; text: toastCard.modelData.sender || "LunariaShell"; color: theme.primary; font.pixelSize: 12; font.weight: Font.DemiBold }
                     Label { x: 52; y: 35; width: 278; text: toastCard.modelData.message; maximumLineCount: 2; wrapMode: Text.Wrap; font.pixelSize: 14 }
-                    // Auto-dismiss progress bar
                     Rectangle {
                         x: 18; anchors.bottom: parent.bottom; anchors.bottomMargin: 8
                         width: parent.width - 36; height: 3; radius: 1.5; color: theme.hover
@@ -104,10 +107,10 @@ Item {
         screen: bar.screen
         id: rim
         property bool bottom: false
-        visible: edges.available && services.state.frame
+        visible: edges.available && services.state.frame && (edges.barPos === "left" || edges.barPos === "right")
         x: edges.widthLeft
         y: bar.y + (bottom ? bar.height-height : 0)
-        width: bar.rightEdge - x
+        width: edges.widthRight - x
         height: 35
         color: "transparent"
         flags: edges.overlay
@@ -131,28 +134,29 @@ Item {
     Window {
         screen: bar.screen
         flags: edges.overlay
-        x: bar.rightEdge-width; width: edges.thickness; y: bar.y; height: bar.height
-        color: theme.bg; visible: edges.available && services.state.frame
+        x: edges.barPos === "right" ? bar.originX : (bar.rightEdge - width)
+        width: edges.thickness; y: bar.y; height: bar.height
+        color: theme.bg; visible: edges.available && services.state.frame && (edges.barPos === "left" || edges.barPos === "right")
     }
 
-    // Do not rely on mouse delivery to almost-transparent top-level windows.
-    // The positions sent by Desktop and the panel geometry are both in Qt DIPs.
     property string candidate: ""
     property string consumed: ""
     property bool held: false
     function edgeAt(pos) {
-        const w = bar.rightEdge
-        const h = bar.height
-        const y = pos.y - bar.y
-        if (pos.x < widthLeft || pos.x >= w || y < 0 || pos.y >= bar.originY + bar.screen.height) return ""
-        const dx = Math.abs(pos.x - (w + widthLeft) / 2)
-        if (y < 6 && dx <= Math.min(260, (w - widthLeft) * 0.21)) return "dash"
+        const w = edges.widthRight
+        const l = edges.widthLeft
+        const t = edges.topBound
+        const b = edges.bottomBound
+        const h = b - t
+        const y = pos.y - t
+        if (pos.x < l || pos.x >= w || y < 0 || pos.y >= b) return ""
+        const dx = Math.abs(pos.x - (w + l) / 2)
+        if (y < 6 && dx <= Math.min(260, (w - l) * 0.21)) return "dash"
         if (pos.x >= w - 6 && y < h) {
             if (Math.abs(y - h/2) <= Math.min(220, h * 0.25)) return "session"
             if (y >= h - Math.min(160, h * 0.20)) return "utilities"
         }
-        if (services.state.dock && dx <= 140 &&
-            ((y >= h - 6 && y < h) || pos.y >= bar.originY + bar.screen.height - 6)) return "dock"
+        if (services.state.dock && dx <= 140 && y >= h - 6) return "dock"
         return ""
     }
     Connections {
@@ -187,7 +191,6 @@ Item {
     }
 
     Timer { id: hideTimer; interval: 1300 }
-    // Right-edge OSD supporting both Volume and Brightness
     Window {
         screen: bar.screen
         id: levelPanel
@@ -198,7 +201,7 @@ Item {
         Behavior on reveal { Motion { kind: Motion.Standard } }
         visible: edges.available && !panel.visible && reveal > 0
         color: "transparent"; width: 76; height: 270
-        x: bar.rightEdge-width; y: bar.y+Math.round((bar.height-height)/2)
+        x: edges.widthRight - width; y: edges.topBound + Math.round((edges.bottomBound - edges.topBound - height)/2)
         Rectangle {
             x: 8+width*(1-levelPanel.reveal); y: 15; width: 68; height: 240; radius: 25
             color: theme.bg

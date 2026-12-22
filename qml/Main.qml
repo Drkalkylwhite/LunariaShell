@@ -4,26 +4,38 @@ import QtQuick.Window
 Window {
     id: bar
     property bool secondary: false
+    readonly property string barPos: services.state.barPosition || "left"
+    readonly property bool horizontalBar: barPos === "top" || barPos === "bottom"
     readonly property int originX: screen.virtualX
     readonly property int originY: screen.virtualY
     readonly property int rightEdge: originX + screen.width
     visible: !secondary
-    width: 52
-    height: systemBridge.preview ? 820 : Screen.desktopAvailableHeight
+    width: horizontalBar ? (systemBridge.preview ? 1280 : Screen.desktopAvailableWidth) : 52
+    height: horizontalBar ? 52 : (systemBridge.preview ? 820 : Screen.desktopAvailableHeight)
     x: 0
     y: 0
     color: theme.bg
     flags: Qt.Tool | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.WindowDoesNotAcceptFocus
     onClosing: if (!secondary) Qt.quit()
+
+    function syncBackdrop() {
+        const mode = services.state.backdrop || "solid"
+        const light = !!services.state.light
+        systemBridge.applyBackdrop(bar, mode, light)
+        systemBridge.applyBackdrop(panel, mode, light)
+    }
+    Component.onCompleted: syncBackdrop()
+
     QtObject {
         id: theme
         component PaletteMotion: ColorAnimation {
-            duration:services.state.motion ? 240 : 0
-            easing.type:Easing.InOutCubic
+            duration: services.state.motion && !services.state.gameMode ? 240 : 0
+            easing.type: Easing.InOutCubic
         }
-        property color bg: services.state.bg
+        readonly property bool translucent: (services.state.backdrop || "solid") !== "solid"
+        property color bg: translucent ? Qt.alpha(services.state.bg, 0.86) : services.state.bg
         Behavior on bg { PaletteMotion {} }
-        property color card: services.state.card
+        property color card: translucent ? Qt.alpha(services.state.card, 0.88) : services.state.card
         Behavior on card { PaletteMotion {} }
         property color hover: services.state.hover
         Behavior on hover { PaletteMotion {} }
@@ -69,7 +81,7 @@ Window {
         events = [{time: Qt.formatTime(now,"HH:mm"), message: message, app: "Caelestia", title: message, detail: "", stamp: now.getTime(), key: "local"+(++serial), system: false}].concat(events).slice(0,100)
         if (!panel.visible || panel.page !== "notifications") {
             unread = true
-            if (services.state.banners && !panel.visible && !fullscreen) edges.announce(message)
+            if (services.state.banners && !services.state.gameMode && !panel.visible && !fullscreen) edges.announce(message, "LunariaShell")
         }
     }
     function openTray() {
@@ -89,6 +101,10 @@ Window {
     Connections {
         target: inbox
         function onReceived() { if (!panel.visible || panel.page!=="notifications") bar.unread=true }
+        function onToastArrived(app, title, detail) {
+            if (services.state.banners && !services.state.gameMode && !panel.visible && !bar.fullscreen)
+                edges.announce(detail ? (title + " · " + detail) : title, app)
+        }
     }
     Connections {
         target: taskbar
@@ -101,6 +117,7 @@ Window {
     Connections {
         target: services
         function onNotice(text) { bar.addEvent(text) }
+        function onChanged() { bar.syncBackdrop() }
     }
     Connections {
         target: captureBridge
@@ -148,7 +165,7 @@ Window {
         if (name === "apps") launcher.reset()
     }
     function openByHover(name) {
-        if (locked || closing.running || (panel.visible && (!panel.hoveredOpen || panel.page === name))) return
+        if (locked || services.state.gameMode || closing.running || (panel.visible && (!panel.hoveredOpen || panel.page === name))) return
         if (panel.visible) panel.hide()
         awaitTray = false
         panel.hoveredOpen = true
@@ -167,11 +184,15 @@ Window {
                 bar.showPage(page)
         }
         function onFullscreen(handle,active) {
-            if (handle===systemBridge.windowId(bar)) bar.fullscreen = active
+            if (handle===systemBridge.windowId(bar)) {
+                bar.fullscreen = active
+                if (!bar.secondary && services.state.autoGameMode && !systemBridge.preview)
+                    services.option("gameMode", active)
+            }
         }
         function onStatsChanged() {
             const v = systemBridge.stats.volume
-            if (bar.lastVolume >= 0 && v !== bar.lastVolume && services.state.osd && !panel.visible)
+            if (bar.lastVolume >= 0 && v !== bar.lastVolume && services.state.osd && !services.state.gameMode && !panel.visible)
                 edges.osd("volume")
             bar.lastVolume = v
             const battery = systemBridge.stats.battery
@@ -185,160 +206,216 @@ Window {
             }
         }
         function onBrightnessChanged() {
-            if (services.state.osd && !panel.visible) edges.osd("brightness")
+            if (services.state.osd && !services.state.gameMode && !panel.visible) edges.osd("brightness")
         }
     }
 
-    Action {
-        id: logo
-        anchors { horizontalCenter: parent.horizontalCenter; top: parent.top; topMargin: 10 }
-        hint: "Приложения" + bar.shortcutName(0)
-        onClicked: bar.showPage("apps")
-        Image { anchors.centerIn: parent; source: "../assets/logo.svg"; sourceSize: Qt.size(29,29) }
-    }
-    Workspaces {
-        id: slots
-        anchors { top: logo.bottom; topMargin: 10; horizontalCenter: parent.horizontalCenter }
-    }
+    // Vertical Bar Layout (Left / Right)
     Item {
-        anchors { top: slots.bottom; bottom: lower.top; left: parent.left; right: parent.right }
-        clip: true
+        anchors.fill: parent
+        visible: !bar.horizontalBar
+
+        Action {
+            id: logo
+            anchors { horizontalCenter: parent.horizontalCenter; top: parent.top; topMargin: 10 }
+            hint: "Приложения" + bar.shortcutName(0)
+            onClicked: bar.showPage("apps")
+            Image { anchors.centerIn: parent; source: "../assets/logo.svg"; sourceSize: Qt.size(29,29) }
+        }
+        Workspaces {
+            id: slots
+            horizontal: false
+            anchors { top: logo.bottom; topMargin: 10; horizontalCenter: parent.horizontalCenter }
+        }
         Item {
-            id: verticalTitle
-            height: Math.max(0,Math.min(parent.height-22,caption.implicitWidth+30))
-            width: parent.width; anchors.centerIn: parent
-            visible: height>38
-            Behavior on height { Motion {} }
-            Icon {
-                anchors.horizontalCenter: parent.horizontalCenter
-                text: "desktop_windows"; font.pixelSize: 18; color: theme.primary
+            anchors { top: slots.bottom; bottom: lower.top; left: parent.left; right: parent.right }
+            clip: true
+            Item {
+                id: verticalTitle
+                height: Math.max(0,Math.min(parent.height-22,caption.implicitWidth+30))
+                width: parent.width; anchors.centerIn: parent
+                visible: height>38
+                Behavior on height { Motion {} }
+                Icon {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: "desktop_windows"; font.pixelSize: 18; color: theme.primary
+                }
+                Label {
+                    id: caption
+                    y: (parent.height+28-height)/2
+                    x: (parent.width-width)/2
+                    rotation: 90
+                    color: titleHit.containsMouse ? theme.tertiary : theme.primary
+                    width: Math.max(0,parent.height-28)
+                    horizontalAlignment: Text.AlignHCenter
+                    text: systemBridge.title
+                    onTextChanged: if(visible && services.state.motion) reveal.restart()
+                    Motion { id: reveal; target: caption; property: "opacity"; from: 0; to: 1; kind: Motion.Effect }
+                }
             }
-            Label {
-                id: caption
-                y: (parent.height+28-height)/2
-                x: (parent.width-width)/2
-                rotation: 90
-                color: titleHit.containsMouse ? theme.tertiary : theme.primary
-                width: Math.max(0,parent.height-28)
-                horizontalAlignment: Text.AlignHCenter
-                text: systemBridge.title
-                onTextChanged: if(visible && services.state.motion) reveal.restart()
-                Motion { id: reveal; target: caption; property: "opacity"; from: 0; to: 1; kind: Motion.Effect }
+            MouseArea {
+                id: titleHit
+                anchors.fill: parent; hoverEnabled: true
+                cursorShape: Qt.PointingHandCursor
+                onClicked: bar.showPage("windows")
             }
         }
-        MouseArea {
-            id: titleHit
-            anchors.fill: parent; hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onClicked: bar.showPage("windows")
+        Column {
+            id: lower
+            anchors { bottom: parent.bottom; bottomMargin: 10; horizontalCenter: parent.horizontalCenter }
+            spacing: bar.height > 620 ? 10 : 2
+            Action { glyph: "dock_to_bottom"; hint: "Dock" + bar.shortcutName(4); visible: bar.height > 636 && services.state.dock; onClicked: bar.showPage("dock") }
+            Action { glyph: "music_note"; visible: bar.height > 670; hint: "Музыка"; ink: theme.secondary; onClicked: bar.showPage("music") }
+            Rectangle {
+                visible: height > 0
+                width: 38; radius: 19; color: theme.card; clip: true
+                height: bar.pinned.length && bar.height>730 ? 8 + Math.min(bar.pinned.length,bar.height>840?3:1)*32 : 0
+                Behavior on height { NumberAnimation { duration: services.state.motion ? 290 : 0; easing.type: Easing.OutCubic } }
+                Column {
+                    x: 3; y: 4
+                    Repeater {
+                        model: bar.pinned
+                        Item {
+                            width: 32; height: 32
+                            readonly property var info: trayBridge.items[modelData]
+                            Image {
+                                anchors.centerIn: parent; width: 22; height: 22
+                                source: parent.info ? parent.info.image : ""
+                                scale: pinMouse.containsMouse ? 1.16 : 1
+                                Behavior on scale { NumberAnimation { duration: 125 } }
+                            }
+                            Icon { anchors.centerIn: parent; visible: !parent.info || !parent.info.image; text: "apps" }
+                            MouseArea {
+                                id: pinMouse; anchors.fill: parent; hoverEnabled: true
+                                acceptedButtons: Qt.LeftButton | Qt.RightButton
+                                cursorShape: Qt.PointingHandCursor
+                                onClicked: mouse => { panel.hide(); trayBridge.activate(modelData,mouse.button===Qt.RightButton) }
+                            }
+                        }
+                    }
+                }
+            }
+            Action {
+                hint: "Системный трей"; glyph: trayBridge.busy ? "hourglass_top" : "expand_less"
+                base: theme.card; visible: bar.height>580
+                onClicked: bar.openTray()
+            }
+            Action {
+                glyph: bar.unread ? "notifications_active" : "notifications"; hint: "Уведомления" + bar.shortcutName(1)
+                onClicked: bar.showPage("notifications")
+                Rectangle { x: 27; y: 5; width: 7; height: 7; radius: 4; color: theme.tertiary; visible: bar.unread }
+            }
+            Action {
+                height: 86; hint: "Обзор" + bar.shortcutName(2)
+                onClicked: bar.showPage("dash")
+                Column {
+                    anchors.centerIn: parent
+                    Icon { text: "calendar_month"; color: theme.tertiary; anchors.horizontalCenter: parent.horizontalCenter }
+                    Repeater {
+                        model: ["HH","mm"]
+                        Label {
+                            text: Qt.formatTime(bar.now, modelData); color: theme.tertiary
+                            font.pixelSize: 18; font.weight: Font.DemiBold
+                            anchors.horizontalCenter: parent.horizontalCenter
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                width: 38; height: status.height + 8; color: theme.card; radius: 19
+                Column {
+                    id: status
+                    anchors.centerIn: parent
+                    Action {
+                        height: 30; hint: "Раскладка клавиатуры"
+                        onClicked: services.shortcut("layout")
+                        Label {
+                            anchors.centerIn: parent
+                            text: bar.stats.layout || "RU"
+                            font.pixelSize: 12; font.weight: Font.DemiBold
+                            color: bar.stats.capsLock ? theme.danger : theme.primary
+                        }
+                        Rectangle {
+                            visible: !!bar.stats.capsLock
+                            x: 27; y: 4; width: 6; height: 6; radius: 3; color: theme.danger
+                        }
+                    }
+                    Action {
+                        glyph: bar.speaker; hint: "Звук и микшер"; height: 34
+                        onClicked: bar.showPage("audio")
+                        onScrolled: delta => systemBridge.volume(bar.stats.volume + (delta > 0 ? 2 : -2))
+                    }
+                    Action {
+                        visible: !!bar.stats.micAvailable; height: 30
+                        glyph: bar.stats.micMuted ? "mic_off" : "mic"
+                        ink: bar.stats.micMuted ? theme.danger : theme.secondary
+                        hint: (bar.stats.micMuted ? "Включить" : "Отключить") + " микрофон" + bar.shortcutName(7)
+                        onClicked: systemBridge.toggleMic()
+                    }
+                    Action { height: 34; glyph: bar.net; hint: "Сеть и утилиты"; ink: theme.secondary; onClicked: bar.showPage("utilities") }
+                    Action { visible: bar.stats.battery >= 0; height: 34; glyph: "battery_full"; hint: "Батарея"; onClicked: systemBridge.settings("batterysaver") }
+                }
+            }
+            Action { glyph: "power_settings_new"; hint: "Сеанс" + bar.shortcutName(3); ink: theme.danger; onClicked: bar.showPage("session") }
         }
     }
-    Column {
-        id: lower
-        anchors { bottom: parent.bottom; bottomMargin: 10; horizontalCenter: parent.horizontalCenter }
-        spacing: bar.height > 620 ? 10 : 2
-        Action { glyph: "dock_to_bottom"; hint: "Dock" + bar.shortcutName(4); visible: bar.height > 636 && services.state.dock; onClicked: bar.showPage("dock") }
-        Action { glyph: "music_note"; visible: bar.height > 670; hint: "Музыка"; ink: theme.secondary; onClicked: bar.showPage("music") }
-        Rectangle {
-            visible: height > 0
-            width: 38; radius: 19; color: theme.card; clip: true
-            height: bar.pinned.length && bar.height>730 ? 8 + Math.min(bar.pinned.length,bar.height>840?3:1)*32 : 0
-            Behavior on height { NumberAnimation { duration: services.state.motion ? 290 : 0; easing.type: Easing.OutCubic } }
-            Column {
-                x: 3; y: 4
-                Repeater {
-                    model: bar.pinned
-                    Item {
-                        width: 32; height: 32
-                        readonly property var info: trayBridge.items[modelData]
-                        Image {
-                            anchors.centerIn: parent; width: 22; height: 22
-                            source: parent.info ? parent.info.image : ""
-                            scale: pinMouse.containsMouse ? 1.16 : 1
-                            Behavior on scale { NumberAnimation { duration: 125 } }
-                        }
-                        Icon { anchors.centerIn: parent; visible: !parent.info || !parent.info.image; text: "apps" }
-                        MouseArea {
-                            id: pinMouse; anchors.fill: parent; hoverEnabled: true
-                            acceptedButtons: Qt.LeftButton | Qt.RightButton
-                            cursorShape: Qt.PointingHandCursor
-                            onClicked: mouse => { panel.hide(); trayBridge.activate(modelData,mouse.button===Qt.RightButton) }
-                        }
-                    }
-                }
+
+    // Horizontal Bar Layout (Top / Bottom)
+    Item {
+        anchors.fill: parent
+        visible: bar.horizontalBar
+
+        Row {
+            anchors { left: parent.left; leftMargin: 12; verticalCenter: parent.verticalCenter }
+            spacing: 10
+            Action {
+                hint: "Приложения" + bar.shortcutName(0)
+                onClicked: bar.showPage("apps")
+                Image { anchors.centerIn: parent; source: "../assets/logo.svg"; sourceSize: Qt.size(28, 28) }
+            }
+            Workspaces { horizontal: true; anchors.verticalCenter: parent.verticalCenter }
+            Action {
+                caption: systemBridge.title; glyph: "desktop_windows"; base: theme.card
+                width: Math.min(260, Math.max(120, implicitWidth))
+                onClicked: bar.showPage("windows")
             }
         }
         Action {
-            hint: "Системный трей"; glyph: trayBridge.busy ? "hourglass_top" : "expand_less"
-            base: theme.card; visible: bar.height>580
-            onClicked: bar.openTray()
-        }
-        Action {
-            glyph: bar.unread ? "notifications_active" : "notifications"; hint: "Уведомления" + bar.shortcutName(1)
-            onClicked: bar.showPage("notifications")
-            Rectangle { x: 27; y: 5; width: 7; height: 7; radius: 4; color: theme.tertiary; visible: bar.unread }
-        }
-        Action {
-            height: 86; hint: "Обзор" + bar.shortcutName(2)
+            anchors.centerIn: parent
+            caption: Qt.formatTime(bar.now, "HH:mm") + "  ·  " + Qt.formatDate(bar.now, "dd.MM")
+            glyph: "calendar_month"; ink: theme.tertiary; base: theme.card
             onClicked: bar.showPage("dash")
-            Column {
-                anchors.centerIn: parent
-                Icon { text: "calendar_month"; color: theme.tertiary; anchors.horizontalCenter: parent.horizontalCenter }
-                Repeater {
-                    model: ["HH","mm"]
-                    Label {
-                        text: Qt.formatTime(bar.now, modelData); color: theme.tertiary
-                        font.pixelSize: 18; font.weight: Font.DemiBold
-                        anchors.horizontalCenter: parent.horizontalCenter
-                    }
-                }
-            }
         }
-        Rectangle {
-            width: 38; height: status.height + 8; color: theme.card; radius: 19
-            Column {
-                id: status
-                anchors.centerIn: parent
-                Action {
-                    height: 30; hint: "Раскладка клавиатуры"
-                    onClicked: services.shortcut("layout")
-                    Label {
-                        anchors.centerIn: parent
-                        text: bar.stats.layout || "RU"
-                        font.pixelSize: 12; font.weight: Font.DemiBold
-                        color: bar.stats.capsLock ? theme.danger : theme.primary
-                    }
-                    Rectangle {
-                        visible: !!bar.stats.capsLock
-                        x: 27; y: 4; width: 6; height: 6; radius: 3; color: theme.danger
-                    }
-                }
-                Action {
-                    glyph: bar.speaker; hint: "Звук и микшер"; height: 34
-                    onClicked: bar.showPage("audio")
-                    onScrolled: delta => systemBridge.volume(bar.stats.volume + (delta > 0 ? 2 : -2))
-                }
-                Action {
-                    visible: !!bar.stats.micAvailable; height: 30
-                    glyph: bar.stats.micMuted ? "mic_off" : "mic"
-                    ink: bar.stats.micMuted ? theme.danger : theme.secondary
-                    hint: (bar.stats.micMuted ? "Включить" : "Отключить") + " микрофон" + bar.shortcutName(7)
-                    onClicked: systemBridge.toggleMic()
-                }
-                Action { height: 34; glyph: bar.net; hint: "Сеть и утилиты"; ink: theme.secondary; onClicked: bar.showPage("utilities") }
-                Action { visible: bar.stats.battery >= 0; height: 34; glyph: "battery_full"; hint: "Батарея"; onClicked: systemBridge.settings("batterysaver") }
+        Row {
+            anchors { right: parent.right; rightMargin: 12; verticalCenter: parent.verticalCenter }
+            spacing: 6
+            Action { glyph: "music_note"; ink: theme.secondary; hint: "Музыка"; onClicked: bar.showPage("music") }
+            Action { glyph: trayBridge.busy ? "hourglass_top" : "expand_less"; base: theme.card; hint: "Трей"; onClicked: bar.openTray() }
+            Action {
+                glyph: bar.unread ? "notifications_active" : "notifications"; hint: "Уведомления"
+                onClicked: bar.showPage("notifications")
             }
+            Action {
+                glyph: bar.speaker; hint: "Звук и микшер"
+                onClicked: bar.showPage("audio")
+                onScrolled: delta => systemBridge.volume(bar.stats.volume + (delta > 0 ? 2 : -2))
+            }
+            Action {
+                visible: !!bar.stats.micAvailable
+                glyph: bar.stats.micMuted ? "mic_off" : "mic"
+                ink: bar.stats.micMuted ? theme.danger : theme.secondary
+                onClicked: systemBridge.toggleMic()
+            }
+            Action { glyph: bar.net; ink: theme.secondary; hint: "Сеть и утилиты"; onClicked: bar.showPage("utilities") }
+            Action { glyph: "power_settings_new"; ink: theme.danger; hint: "Сеанс"; onClicked: bar.showPage("session") }
         }
-        Action { glyph: "power_settings_new"; hint: "Сеанс" + bar.shortcutName(3); ink: theme.danger; onClicked: bar.showPage("session") }
     }
 
     Window {
         id: panel
-        // Keep drawers independent of the appbar's native fullscreen Z-order changes.
         transientParent: null
         screen: bar.screen
         readonly property bool preferences: page==="settings"
-        // Track the actual visible page, including transient overlaps during tests.
         readonly property int visiblePages: [hub, controls, sessionMenu, utilitiesView, dockView, launcher, audioView,
                                              windowsView, notificationView, trayView, nexus].filter(item=>item.visible).length
         objectName: "panel"
@@ -372,17 +449,18 @@ Window {
         Behavior on hubWidth { enabled: panel.ready && panel.visible && panel.topSheet; Motion { id: wide; kind: Motion.Standard; factor: 0.9 } }
         Behavior on hubHeight { enabled: panel.ready && panel.visible && panel.topSheet; Motion { id: tall; kind: Motion.Standard; factor: 0.9 } }
         readonly property bool centered: preferences || topSheet || ["apps","dock"].includes(page)
-        readonly property int topMaxWidth: Math.min(bar.screen.width - bar.width, 1000 + 40)
-        readonly property int topMaxHeight: Math.min(bar.height, 518)
+        readonly property int availW: bar.horizontalBar ? bar.screen.width : (bar.screen.width - bar.width)
+        readonly property int availH: bar.horizontalBar ? (bar.screen.height - bar.height) : bar.height
+        readonly property int topMaxWidth: Math.min(availW, 1000 + 40)
+        readonly property int topMaxHeight: Math.min(availH, 518)
         readonly property int contentWidth: page === "session" ? sessionMenu.pending ? 380 : 112 : page === "utilities" ? 360 : rightSide ? 430 : page==="tray" ? 420 : topSheet ? Math.round(hubWidth) : page === "apps" ? 632 :
             page === "dock" ? Math.min(bar.screen.width-100, 202+Math.min(10,systemBridge.windows.length)*54) :
-            page === "windows" || page === "controls" || page === "style" ? 420 : 360
-        // Keep the OS window geometry constant while topSheet tabs animate on GPU to avoid DWM swapchain jitter.
-        width: preferences ? Math.min(bar.screen.width-bar.width-16, Math.round(height*16/9),1180) : topSheet ? topMaxWidth : Math.min(bar.screen.width - bar.width, contentWidth + (centered ? 40 : 20))
-        height: preferences ? Math.min(bar.height-18,Math.max(520,Math.round(bar.height*0.70))) : topSheet ? topMaxHeight : Math.min(bar.height, page==="session" ? sessionMenu.pending ? 208 : 620 : page === "utilities" ? utilitiesView.panelHeight : rightSide ? bar.height : page==="tray" ? 540 : page === "dock" ? 84 : page === "style" ? 629 : page === "controls" ? 566 : page === "apps" ? launcher.panelHeight : page === "windows" ? 530 : audioView.panelHeight)
+            page === "windows" ? 490 : page === "controls" || page === "style" ? 420 : 372
+        width: preferences ? Math.min(availW-16, Math.round(height*16/9),1180) : topSheet ? topMaxWidth : Math.min(availW, contentWidth + (centered ? 40 : 20))
+        height: preferences ? Math.min(availH-18,Math.max(520,Math.round(availH*0.70))) : topSheet ? topMaxHeight : Math.min(availH, page==="session" ? sessionMenu.pending ? 208 : 620 : page === "utilities" ? utilitiesView.panelHeight : rightSide ? availH : page==="tray" ? 540 : page === "dock" ? 84 : page === "style" ? 629 : page === "controls" ? 566 : page === "apps" ? launcher.panelHeight : page === "windows" ? 590 : audioView.panelHeight)
         Behavior on height { enabled: (panel.page==="apps" || panel.page==="audio") && panel.ready && panel.visible; Motion {} }
-        x: rightSide ? bar.rightEdge-width : centered ? bar.originX + Math.round((bar.screen.width - width + bar.width) / 2) : bar.x + bar.width
-        y: bar.y + (page==="notifications" || topSheet ? 0 : preferences || page === "windows" || page==="session" ? Math.round((bar.height-height)/2) : bar.height-height)
+        x: rightSide ? edges.widthRight - width : centered ? edges.widthLeft + Math.round((availW - width) / 2) : (bar.barPos === "right" ? edges.widthRight - width : edges.widthLeft)
+        y: edges.topBound + (page==="notifications" || topSheet ? 0 : preferences || page === "windows" || page==="session" ? Math.round((availH-height)/2) : availH-height)
         readonly property rect captureRect: topSheet
             ? Qt.rect(Math.max(0, Math.floor(body.x - 20)), 0, Math.min(width, Math.ceil(body.width + 40)), Math.min(height, Math.ceil(body.height)))
             : Qt.rect(0, 0, width, height)
@@ -399,7 +477,6 @@ Window {
             id: closing; target: body; property: "progress"; kind: Motion.Exit; to: 0
             onFinished: panel.hide()
         }
-        // Dismiss when clicking transparent margins outside the animated sheet.
         MouseArea {
             anchors.fill: parent
             onPressed: mouse => {
@@ -425,7 +502,7 @@ Window {
             height: panel.topSheet ? Math.min(panel.height, panel.hubHeight) : panel.height - (panel.centered ? 0 : 40)
             x: panel.preferences ? 0 : panel.topSheet ? (panel.width - width) / 2 : panel.rightSide ? 20 + width*offset : panel.centered ? 20 : -width*offset
             y: panel.preferences ? 18*offset : panel.centered ? (panel.topSheet ? -1 : 1)*height*offset : 20
-            radius: 26
+            radius: 28
             Rectangle {
                 color: theme.bg
                 visible: !panel.preferences
@@ -434,7 +511,7 @@ Window {
                 x: panel.rightSide ? parent.width-width : 0
                 y: !panel.topSheet ? parent.height - height : 0
             }
-            // Inverted corners at the junction with the screen edge.
+            // Inverted circular-arc cutout corners (matching Caelestia border.smoothing: 20px)
             Repeater {
                 model: panel.preferences ? 0 : 2
                 Canvas {

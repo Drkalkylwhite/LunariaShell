@@ -87,7 +87,7 @@ Item {
     Row {
         x:24; y:root.height-52; spacing:10
         Image { source:"../assets/logo.svg"; sourceSize:Qt.size(28,28) }
-        Label { height:28; text:"Lunaria  0.6.0"; font.pixelSize:14; color:theme.dim }
+        Label { height:28; text:"Lunaria  0.7.0"; font.pixelSize:14; color:theme.dim }
     }
     Rectangle {
         x:root.navWidth; y:12; width:parent.width-x-12; height:parent.height-24; radius:26
@@ -111,6 +111,7 @@ Item {
                 onVisibleChanged:contentY=0
                 Column {
                     id:options; width:parent.width; spacing:7
+                    // Palette preview & selector
                     Rectangle {
                         visible:root.current===0; width:parent.width; height:126; color:theme.bg; radius:26
                         Row {
@@ -126,7 +127,7 @@ Item {
                             }
                             Column {
                                 spacing:14; anchors.verticalCenter:parent.verticalCenter
-                                Label { text:"Палитра  ·  "+(services.schemes.find(s=>s.id===services.state.scheme)?.name||""); font.pixelSize:17 }
+                                Label { text:"Палитра  ·  "+(services.state.scheme === "custom" ? "Пользовательская" : (services.schemes.find(s=>s.id===services.state.scheme)?.name||"")); font.pixelSize:17 }
                                 Row {
                                     spacing:10
                                     Repeater {
@@ -145,6 +146,53 @@ Item {
                             }
                         }
                     }
+                    // Bar Position selector (left / right / top / bottom)
+                    Rectangle {
+                        visible: root.current === 0
+                        width: parent.width; height: 56; radius: 18; color: theme.bg
+                        Icon { x: 18; anchors.verticalCenter: parent.verticalCenter; text: "dock_to_left"; color: theme.secondary }
+                        Label { x: 56; anchors.verticalCenter: parent.verticalCenter; text: "Расположение панели" }
+                        Row {
+                            anchors.right: parent.right; anchors.rightMargin: 12; anchors.verticalCenter: parent.verticalCenter; spacing: 6
+                            Repeater {
+                                model: [
+                                    { id: "left", label: "Слева" },
+                                    { id: "right", label: "Справа" },
+                                    { id: "top", label: "Сверху" },
+                                    { id: "bottom", label: "Снизу" }
+                                ]
+                                Action {
+                                    required property var modelData
+                                    height: 34; caption: modelData.label; base: theme.hover
+                                    chosen: (services.state.barPosition || "left") === modelData.id
+                                    onClicked: services.option("barPosition", modelData.id)
+                                }
+                            }
+                        }
+                    }
+                    // Material Backdrop selector (Solid / Acrylic / Mica)
+                    Rectangle {
+                        visible: root.current === 0
+                        width: parent.width; height: 56; radius: 18; color: theme.bg
+                        Icon { x: 18; anchors.verticalCenter: parent.verticalCenter; text: "blur_on"; color: theme.tertiary }
+                        Label { x: 56; anchors.verticalCenter: parent.verticalCenter; text: "Материал фона (Windows 11)" }
+                        Row {
+                            anchors.right: parent.right; anchors.rightMargin: 12; anchors.verticalCenter: parent.verticalCenter; spacing: 6
+                            Repeater {
+                                model: [
+                                    { id: "solid", label: "Сплошной" },
+                                    { id: "acrylic", label: "Acrylic" },
+                                    { id: "mica", label: "Mica" }
+                                ]
+                                Action {
+                                    required property var modelData
+                                    height: 34; caption: modelData.label; base: theme.hover
+                                    chosen: (services.state.backdrop || "solid") === modelData.id
+                                    onClicked: services.option("backdrop", modelData.id)
+                                }
+                            }
+                        }
+                    }
                     Repeater {
                         model: root.current===0 ? [
                             ["light","Светлая тема","light_mode"],["dynamic","Цвета из обоев","wallpaper"],
@@ -153,6 +201,10 @@ Item {
                         ] : [
                             ["startup","Запускать при входе в Windows","power_settings_new"],
                             ["hideTaskbar","Скрыть панель задач Windows","desktop_windows"],
+                            ["gameMode","Игровой режим (снижение нагрузки CPU/GPU)","sports_esports"],
+                            ["autoGameMode","Автоматический игровой режим в полноэкранных приложениях","fullscreen"],
+                            ["clipboardHistory","История буфера обмена в лаунчере","content_paste"],
+                            ["clipboardPersist","Сохранять буфер обмена на диск между запусками","save"],
                             ["osd","Индикаторы громкости и яркости","volume_up"],
                             ["banners","Баннеры уведомлений","notifications"],
                             ["traySort","Сортировать трей по алфавиту","sort_by_alpha"]
@@ -162,11 +214,11 @@ Item {
                             required property var modelData
                             readonly property string key:modelData[0]
                             readonly property bool checked:key==="startup" ? systemBridge.startup : key==="hideTaskbar" ? taskbar.hidden : !!services.state[key]
-                            width:options.width; height:54; radius:18; color:toggle.containsMouse?theme.hover:theme.bg
+                            width:options.width; height:52; radius:18; color:toggle.containsMouse?theme.hover:theme.bg
                             Icon { x:18; anchors.verticalCenter:parent.verticalCenter; text:option.modelData[2]; color:theme.secondary }
                             Label { x:56; width:parent.width-136; height:parent.height; text:option.modelData[1] }
                             Rectangle {
-                                x:parent.width-68; y:13; width:50; height:28; radius:14; color:option.checked?theme.primary:theme.hover
+                                x:parent.width-68; y:12; width:50; height:28; radius:14; color:option.checked?theme.primary:theme.hover
                                 Rectangle {
                                     x:option.checked ? 25:5; y:option.checked?3:6
                                     width:option.checked?22:16; height:width; radius:width/2
@@ -185,7 +237,13 @@ Item {
                             }
                         }
                     }
-                    Action { visible:root.current===0; caption:"Выбрать обои"; glyph:"wallpaper"; base:theme.hover; onClicked:services.chooseWallpaper() }
+                    Row {
+                        visible: root.current === 0
+                        spacing: 8
+                        Action { caption: "Выбрать обои"; glyph: "wallpaper"; base: theme.hover; onClicked: services.chooseWallpaper() }
+                        Action { caption: "Экспорт темы"; glyph: "upload"; base: theme.hover; onClicked: services.exportThemeDialog() }
+                        Action { caption: "Импорт темы"; glyph: "download"; base: theme.hover; onClicked: services.importThemeDialog() }
+                    }
                     Label { visible:!!root.message; text:root.message; color:theme.danger }
                 }
             }

@@ -41,10 +41,16 @@ Item {
         const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]))
         return ru.toString(d, "d MMM").replace(".", "")
     }
-    readonly property bool metering: panel.visible && panel.page === "music" && services.state.motion
+    readonly property bool metering: panel.visible && panel.page === "music" && services.state.motion && !services.state.gameMode
     onMeteringChanged: services.listen(metering)
     Component.onDestruction: if (metering) services.listen(false)
+
+    // Only poll expensive hardware sensors & top processes while Resources tab is visible!
+    readonly property bool resourcesActive: panel.visible && panel.page === "resources"
+    onResourcesActiveChanged: systemBridge.setDetailedTelemetry(resourcesActive)
+
     property bool showLyrics: false
+    property bool showProcesses: false
     readonly property bool lyricsVisible: panel.visible && panel.page === "music" && showLyrics
     onLyricsVisibleChanged: if (lyricsVisible) services.requestLyrics()
     onTrackChanged: if (lyricsVisible) services.requestLyrics()
@@ -63,6 +69,9 @@ Item {
         if (b >= 1024 * 1024 * 1024) return (b / (1024 * 1024 * 1024)).toFixed(1) + " ГБ"
         if (b >= 1024 * 1024) return Math.round(b / (1024 * 1024)) + " МБ"
         return Math.round(b / 1024) + " КБ"
+    }
+    function tempText(val) {
+        return (val !== undefined && val >= 0) ? (val + "°C") : "Н/Д"
     }
     Connections {
         target: systemBridge
@@ -136,38 +145,38 @@ Item {
         id: viewport
         y: 76; width: parent.width; height: parent.height-y; clip: true
         readonly property real stride: 980
-        // Constant slide stride keeps tab transitions monotonic while the container resizes smoothly on GPU.
         Dashboard {
             x: -hub.pagePosition*viewport.stride+(viewport.width-width)/2
             y: 10; width: 847; height: 414
             visible: hub.pagePosition<1
         }
+        // Tab 2: Media (Player selector, Seekable bar, Radial Cover Visualiser, Local+LRCLIB Lyrics)
         Item {
             x: (1-hub.pagePosition)*viewport.stride+(viewport.width-width)/2
             y: 10; width: 930; height: 300
             visible: Math.abs(1-hub.pagePosition)<1
-            // Subtle themed background shapes (analog of Caelestia media/BackgroundShapes.qml)
             Rectangle { x: -10; y: -6; width: 170; height: 170; radius: 85; color: Qt.alpha(theme.primary, 0.05) }
             Rectangle { x: 760; y: 150; width: 180; height: 180; radius: 60; rotation: 22; color: Qt.alpha(theme.tertiary, 0.05) }
             Record { x: 18; y: 12; width: 276; height: width; radial: true; samples: services.spectrum }
             Column {
-                x: 315; width: 300; anchors.verticalCenter: parent.verticalCenter; spacing: 9
-                // Multi-player GSMTC selector pills when >1 player is active
+                x: 315; width: 300; anchors.verticalCenter: parent.verticalCenter; spacing: 8
+                // Active player selector pills
                 Row {
-                    visible: (hub.track.players || []).length > 1
+                    visible: (hub.track.players || []).length > 0
                     anchors.horizontalCenter: parent.horizontalCenter; spacing: 6
                     Repeater {
                         model: (hub.track.players || []).slice(0, 3)
                         Action {
                             required property var modelData
                             height: 26; caption: modelData.label
+                            glyph: modelData.playing ? "equalizer" : ""
                             chosen: hub.track.sessionId === modelData.id; base: theme.card
                             onClicked: services.selectPlayer(modelData.id)
                         }
                     }
                 }
                 Label {
-                    width: parent.width; horizontalAlignment: Text.AlignHCenter; color: theme.primary; font.pixelSize: 21
+                    width: parent.width; horizontalAlignment: Text.AlignHCenter; color: theme.primary; font.pixelSize: 21; font.weight: Font.DemiBold
                     text: hub.track.title || (hub.track.error ? "Нет доступа к плееру" : "Нет воспроизведения")
                 }
                 Label {
@@ -185,18 +194,25 @@ Item {
                         Action {
                             enabled: !!hub.track.title
                             glyph: ["skip_previous",hub.track.playing ? "pause" : "play_arrow","skip_next"][index]
-                            width: index===1 ? 66 : 52; height: 54
+                            width: index===1 ? 66 : 52; height: 52
                             chosen: index===1; base: theme.card
                             onClicked: services.play(modelData)
                         }
                     }
                 }
+                // Interactive seek bar
                 Rectangle {
-                    width: parent.width; height: 9; color: theme.hover; radius: 5
+                    width: parent.width; height: 10; color: theme.hover; radius: 5
                     Rectangle {
                         width: hub.track.duration > 0 ? Math.max(0,Math.min(1,hub.track.position/hub.track.duration))*parent.width : 0
-                        height: 9; radius: 5; color: theme.primary
+                        height: 10; radius: 5; color: theme.primary
                         Behavior on width { Motion { kind: Motion.Standard } }
+                    }
+                    MouseArea {
+                        anchors.fill: parent
+                        enabled: !!hub.track.duration && hub.track.duration > 0
+                        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        onClicked: mouse => services.seekMedia(Math.max(0, Math.min(1, mouse.x / width)) * hub.track.duration)
                     }
                 }
                 Item {
@@ -209,11 +225,12 @@ Item {
                     Label { anchors.right: parent.right; text: parent.clock(hub.track.duration); color: theme.dim; font.pixelSize: 13 }
                 }
             }
-            // Right section: toggleable Companion Cat / Synchronized LRCLIB Lyrics
+            // Right section: Companion Cat / Synchronized Lyrics + quick Audio Devices button
             Item {
                 x: 642; y: 6; width: 278; height: 288
                 Row {
                     anchors.right: parent.right; spacing: 6
+                    Action { height: 30; width: 34; glyph: "headphones"; base: theme.card; hint: "Устройства звука и микрофон"; onClicked: bar.showPage("audio") }
                     Action { height: 30; caption: "Котик"; chosen: !hub.showLyrics; base: theme.card; onClicked: hub.showLyrics = false }
                     Action { height: 30; caption: "Текст"; chosen: hub.showLyrics; base: theme.card; onClicked: hub.showLyrics = true }
                 }
@@ -235,7 +252,7 @@ Item {
                     }
                     ListView {
                         id: lyricsView
-                        anchors.fill: parent; anchors.margins: 12
+                        anchors.fill: parent; anchors.margins: 12; anchors.bottomMargin: services.lyrics.source ? 26 : 12
                         clip: true; spacing: 8
                         model: parent.lines
                         currentIndex: Math.max(0, parent.activeLine)
@@ -243,28 +260,45 @@ Item {
                         preferredHighlightBegin: height * 0.35
                         preferredHighlightEnd: height * 0.55
                         highlightRangeMode: ListView.ApplyRange
-                        delegate: Label {
+                        delegate: Item {
                             required property int index
                             required property var modelData
                             readonly property bool current: index === lyricsView.parent.activeLine
                             width: lyricsView.width
-                            text: modelData.text; wrapMode: Text.Wrap
-                            horizontalAlignment: Text.AlignHCenter
-                            font.pixelSize: current ? 15 : 13
-                            font.weight: current ? Font.DemiBold : Font.Normal
-                            color: current ? theme.primary : theme.dim
-                            opacity: current ? 1 : 0.65
+                            height: lyricTxt.implicitHeight + 4
+                            Label {
+                                id: lyricTxt
+                                width: parent.width
+                                text: modelData.text; wrapMode: Text.Wrap
+                                horizontalAlignment: Text.AlignHCenter
+                                font.pixelSize: parent.current ? 15 : 13
+                                font.weight: parent.current ? Font.DemiBold : Font.Normal
+                                color: parent.current ? theme.primary : lyricHit.containsMouse ? theme.text : theme.dim
+                                opacity: parent.current ? 1 : 0.7
+                            }
+                            MouseArea {
+                                id: lyricHit; anchors.fill: parent; hoverEnabled: true
+                                cursorShape: modelData.time >= 0 ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                onClicked: if (modelData.time >= 0) services.seekMedia(modelData.time)
+                            }
                         }
+                    }
+                    Label {
+                        visible: !!services.lyrics.source
+                        anchors.bottom: parent.bottom; anchors.bottomMargin: 6; anchors.horizontalCenter: parent.horizontalCenter
+                        font.pixelSize: 11; color: theme.dim
+                        text: "Источник: " + (services.lyrics.source || "")
                     }
                     Label {
                         visible: parent.lines.length === 0
                         anchors.centerIn: parent; width: parent.width - 28; wrapMode: Text.Wrap
                         horizontalAlignment: Text.AlignHCenter; color: theme.dim; font.pixelSize: 13
-                        text: services.lyrics.status || "Запустите трек, чтобы загрузить текст (LRCLIB)"
+                        text: services.lyrics.status || "Запустите трек, чтобы загрузить текст (LRCLIB / .lrc)"
                     }
                 }
             }
         }
+        // Tab 3: Resources (CPU/GPU/RAM + Temps/VRAM/Fans + Top Processes, strict N/A if sensor absent)
         Column {
             x: (2-hub.pagePosition)*viewport.stride+(viewport.width-width)/2
             y: 8; width: 856; spacing: 12; visible: Math.abs(2-hub.pagePosition)<1
@@ -277,26 +311,45 @@ Item {
                         required property string modelData
                         readonly property color accent: [theme.primary,theme.secondary,theme.tertiary][index]
                         readonly property int val: index === 1 ? Math.max(0, bar.stats.gpu ?? 0) : (bar.stats[modelData] ?? 0)
+                        readonly property int temp: index === 0 ? (bar.stats.cpuTemp ?? -1) : index === 1 ? (bar.stats.gpuTemp ?? -1) : -1
                         width: 277; height: 244; radius: 22; color: theme.card
                         Icon {
                             x: 16; y: 12; font.pixelSize: 22; color: parent.accent
                             text: ["memory","desktop_windows","memory_alt"][index]
                         }
                         Label {
-                            x: 46; y: 10; width: 214; font.pixelSize: 16; font.weight: Font.DemiBold
+                            x: 46; y: 10; width: 150; font.pixelSize: 16; font.weight: Font.DemiBold
                             text: ["Процессор","Видеокарта","Память"][index]
                         }
+                        // Temperature pill for CPU / GPU (shows Н/Д when hardware does not report it)
+                        Rectangle {
+                            visible: index < 2
+                            anchors.right: parent.right; anchors.rightMargin: 14; y: 10
+                            height: 24; width: tempRow.implicitWidth + 14; radius: 12
+                            color: parent.temp > 85 ? Qt.alpha(theme.danger, 0.25) : theme.hover
+                            Row {
+                                id: tempRow; anchors.centerIn: parent; spacing: 3
+                                Icon { text: "thermostat"; font.pixelSize: 14; color: parent.parent.parent.temp > 85 ? theme.danger : theme.dim }
+                                Label {
+                                    font.pixelSize: 11; font.weight: Font.DemiBold
+                                    color: parent.parent.parent.temp > 85 ? theme.danger : (parent.parent.parent.temp >= 0 ? theme.text : theme.dim)
+                                    text: hub.tempText(parent.parent.parent.temp)
+                                }
+                            }
+                        }
                         Label {
-                            x: 16; y: 35; width: 245; font.pixelSize: 12; color: theme.dim
+                            x: 16; y: 36; width: 245; font.pixelSize: 12; color: theme.dim
                             text: index === 0
                                 ? ((bar.stats.cpuName || "CPU") + (bar.stats.cpuCores ? " · " + bar.stats.cpuCores + " пот." : ""))
                                 : index === 1
-                                    ? ((bar.stats.gpuName || "GPU") + (bar.stats.gpuVramGb > 0 ? " · " + bar.stats.gpuVramGb.toFixed(0) + " ГБ" : ""))
+                                    ? ((bar.stats.gpuName || "GPU") + (bar.stats.gpuVramGb > 0
+                                        ? (" · VRAM " + ((bar.stats.gpuVramUsedGb ?? -1) >= 0 ? bar.stats.gpuVramUsedGb.toFixed(1) + "/" : "") + bar.stats.gpuVramGb.toFixed(0) + " ГБ")
+                                        : ""))
                                     : ((bar.stats.ramUsedGb ?? 0).toFixed(1) + " / " + (bar.stats.ramTotalGb ?? 0).toFixed(1) + " ГБ")
                         }
                         UsageRing {
                             anchors.horizontalCenter: parent.horizontalCenter
-                            y: 56; width: 128; height: 128; thickness: 8
+                            y: 56; width: 126; height: 126; thickness: 8
                             percent: parent.val; ink: parent.accent
                             caption: index === 1 && (bar.stats.gpu ?? -1) < 0 ? "Н/Д" : (index === 2 ? "Занято" : "Нагрузка")
                         }
@@ -332,7 +385,7 @@ Item {
             }
             Row {
                 spacing: 12
-                // Multi-disk Storage card (matching Caelestia StorageCard.qml)
+                // Left bottom card: Storage + Fan sensor readout
                 Rectangle {
                     id: storageCard
                     readonly property var diskList: bar.stats.disks || []
@@ -341,63 +394,81 @@ Item {
                     }
                     width: 344; height: 146; radius: 22; color: theme.card
                     UsageRing {
-                        x: 18; anchors.verticalCenter: parent.verticalCenter
-                        width: 108; height: 108; thickness: 8
+                        x: 16; anchors.verticalCenter: parent.verticalCenter
+                        width: 102; height: 102; thickness: 8
                         percent: storageCard.curDisk.percent || 0
                         ink: theme.secondary; caption: storageCard.curDisk.root
                     }
                     Column {
-                        x: 142; y: 18; width: parent.width - 156; spacing: 6
+                        x: 134; y: 14; width: parent.width - 146; spacing: 5
                         Row {
                             spacing: 6
-                            Icon { text: "hard_disk"; font.pixelSize: 20; color: theme.secondary; anchors.verticalCenter: parent.verticalCenter }
-                            Label { text: "Диск " + storageCard.curDisk.root; font.pixelSize: 16; font.weight: Font.DemiBold }
+                            Icon { text: "hard_disk"; font.pixelSize: 19; color: theme.secondary; anchors.verticalCenter: parent.verticalCenter }
+                            Label { text: "Диск " + storageCard.curDisk.root; font.pixelSize: 15; font.weight: Font.DemiBold }
                         }
                         Label {
                             text: (storageCard.curDisk.usedGb || 0).toFixed(1) + " / " + (storageCard.curDisk.totalGb || 0).toFixed(1) + " ГБ"
-                            font.pixelSize: 13; color: theme.dim
+                            font.pixelSize: 12; color: theme.dim
                         }
                         Row {
-                            spacing: 6
+                            spacing: 5
                             visible: storageCard.diskList.length > 1
                             Repeater {
                                 model: storageCard.diskList.slice(0, 4)
                                 Action {
                                     required property int index
                                     required property var modelData
-                                    height: 28; caption: modelData.root
+                                    height: 26; caption: modelData.root
                                     chosen: hub.diskIndex === index; base: theme.hover
                                     onClicked: hub.diskIndex = index
                                 }
                             }
                         }
-                        Label {
-                            visible: storageCard.diskList.length <= 1
-                            font.pixelSize: 12; color: theme.dim
-                            text: "Аптайм: " + Math.floor((bar.stats.uptime || 0)/60) + " ч " + ((bar.stats.uptime || 0)%60) + " мин"
+                        // Fan speed (real RPM or GPU fan %, otherwise strictly "Н/Д")
+                        Row {
+                            spacing: 6
+                            Icon { text: "mode_fan"; font.pixelSize: 16; color: theme.tertiary; anchors.verticalCenter: parent.verticalCenter }
+                            Label {
+                                font.pixelSize: 12; color: theme.dim
+                                text: (bar.stats.fanRpm ?? -1) >= 0
+                                    ? ("Вентилятор: " + bar.stats.fanRpm + " об/мин")
+                                    : (bar.stats.gpuFanPct ?? -1) >= 0
+                                        ? ("Кулер GPU: " + bar.stats.gpuFanPct + "%")
+                                        : "Вентиляторы: Н/Д"
+                            }
                         }
                     }
                 }
-                // Live Network throughput card (matching Caelestia NetworkCard.qml)
+                // Right bottom card: Toggle between Live Network throughput & Top Processes
                 Rectangle {
                     width: 500; height: 146; radius: 22; color: theme.card
                     Row {
-                        x: 16; y: 12; width: parent.width - 32; spacing: 8
-                        Icon { text: "swap_vert"; font.pixelSize: 20; color: theme.primary; anchors.verticalCenter: parent.verticalCenter }
+                        x: 16; y: 10; width: parent.width - 32; spacing: 8
+                        Icon { text: hub.showProcesses ? "list_alt" : "swap_vert"; font.pixelSize: 19; color: theme.primary; anchors.verticalCenter: parent.verticalCenter }
                         Label {
-                            width: 185; font.pixelSize: 15; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter
-                            text: bar.stats.network ? ("Сеть · " + (bar.stats.networkName || bar.stats.network.toUpperCase())) : "Сеть отключена"
+                            width: hub.showProcesses ? 286 : 164; font.pixelSize: 14; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter
+                            text: hub.showProcesses ? "Ресурсоёмкие процессы" : (bar.stats.network ? ("Сеть · " + (bar.stats.networkName || bar.stats.network.toUpperCase())) : "Сеть отключена")
                         }
                         Label {
+                            visible: !hub.showProcesses
                             font.pixelSize: 12; color: theme.tertiary; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter
                             text: "↓ " + hub.formatRate(bar.stats.netDownBps)
                         }
                         Label {
+                            visible: !hub.showProcesses
                             font.pixelSize: 12; color: theme.secondary; font.weight: Font.DemiBold; anchors.verticalCenter: parent.verticalCenter
                             text: "↑ " + hub.formatRate(bar.stats.netUpBps)
                         }
+                        Action {
+                            height: 26; base: theme.hover
+                            chosen: hub.showProcesses
+                            caption: hub.showProcesses ? "Сеть" : "Процессы"
+                            onClicked: hub.showProcesses = !hub.showProcesses
+                        }
                     }
+                    // Network sparkline view
                     Rectangle {
+                        visible: !hub.showProcesses
                         x: 16; y: 42; width: parent.width - 32; height: 68; radius: 14; color: theme.hover; clip: true
                         Canvas {
                             anchors.fill: parent
@@ -434,6 +505,7 @@ Item {
                         }
                     }
                     Row {
+                        visible: !hub.showProcesses
                         x: 18; anchors.bottom: parent.bottom; anchors.bottomMargin: 10; width: parent.width - 36; spacing: 14
                         Label {
                             font.pixelSize: 12; color: theme.dim
@@ -444,6 +516,21 @@ Item {
                             text: bar.stats.battery >= 0
                                 ? ("Батарея " + bar.stats.battery + "%" + (bar.stats.charging ? " · заряд" : ""))
                                 : ("Питание от сети")
+                        }
+                    }
+                    // Top resource-intensive processes view
+                    Column {
+                        visible: hub.showProcesses
+                        x: 16; y: 42; width: parent.width - 32; spacing: 3
+                        Repeater {
+                            model: (bar.stats.processes || []).slice(0, 4)
+                            Rectangle {
+                                required property var modelData
+                                width: parent.width; height: 22; radius: 8; color: theme.hover
+                                Label { x: 10; width: parent.width - 170; height: parent.height; font.pixelSize: 12; text: modelData.name || "" }
+                                Label { anchors.right: ramLbl.left; anchors.rightMargin: 12; height: parent.height; font.pixelSize: 12; color: theme.primary; text: "CPU " + (modelData.cpu || 0).toFixed(1) + "%" }
+                                Label { id: ramLbl; anchors.right: parent.right; anchors.rightMargin: 10; height: parent.height; font.pixelSize: 12; color: theme.tertiary; text: (modelData.ramMb || 0) + " МБ" }
+                            }
                         }
                     }
                 }

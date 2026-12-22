@@ -8,7 +8,9 @@
 #include <QDir>
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QEventLoop>
+#include <QFileInfo>
 #include <QGuiApplication>
 #include <QSettings>
 #include <QWindow>
@@ -21,6 +23,7 @@
 #include <QUrl>
 #include <QDesktopServices>
 #include <dwmapi.h>
+#include <shobjidl.h>
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
 #include <wrl/client.h>
@@ -78,7 +81,25 @@ QString readCpuBrand() {
     return QStringLiteral("Процессор Windows");
 }
 
-// Safe recursive-descent arithmetic evaluator for Launcher inline calculator.
+QList<GUID> readDesktopGuids() {
+    QList<GUID> out;
+    DWORD size = 0;
+    const wchar_t *subkey = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\VirtualDesktops";
+    if (RegGetValueW(HKEY_CURRENT_USER, subkey, L"VirtualDesktopIDs", RRF_RT_REG_BINARY, nullptr, nullptr, &size) != ERROR_SUCCESS
+        || size < 16 || size > 65536) return out;
+    QByteArray bytes(int(size), Qt::Uninitialized);
+    if (RegGetValueW(HKEY_CURRENT_USER, subkey, L"VirtualDesktopIDs", RRF_RT_REG_BINARY, nullptr, bytes.data(), &size) != ERROR_SUCCESS)
+        return out;
+    const int n = int(size / 16);
+    for (int i = 0; i < n; ++i) {
+        GUID g{};
+        memcpy(&g, bytes.constData() + i * 16, 16);
+        out << g;
+    }
+    return out;
+}
+
+// Safe recursive-descent arithmetic evaluator with math functions for Launcher calculator.
 struct CalcParser {
     const QString &s;
     int pos = 0;
@@ -133,12 +154,34 @@ struct CalcParser {
             if (!match(')')) ok = false;
             return v;
         }
+        if (pos + 2 < s.size() && s[pos] == '0' && (s[pos + 1] == 'x' || s[pos + 1] == 'X')) {
+            int start = pos + 2;
+            pos = start;
+            while (pos < s.size() && ((s[pos] >= '0' && s[pos] <= '9') ||
+                   (s[pos] >= 'a' && s[pos] <= 'f') || (s[pos] >= 'A' && s[pos] <= 'F'))) ++pos;
+            bool parsed = false;
+            quint64 hv = s.mid(start, pos - start).toULongLong(&parsed, 16);
+            if (!parsed) { ok = false; return 0; }
+            return double(hv);
+        }
         if (pos < s.size() && s[pos].isLetter()) {
             int start = pos;
             while (pos < s.size() && s[pos].isLetter()) ++pos;
             const auto name = s.mid(start, pos - start).toLower();
             if (name == "pi") return 3.14159265358979323846;
             if (name == "e") return 2.71828182845904523536;
+            if (match('(')) {
+                double arg = expr();
+                if (!match(')')) { ok = false; return 0; }
+                if (name == "sqrt") { if (arg < 0) { ok = false; return 0; } return std::sqrt(arg); }
+                if (name == "sin") return std::sin(arg);
+                if (name == "cos") return std::cos(arg);
+                if (name == "tan") return std::tan(arg);
+                if (name == "abs") return std::abs(arg);
+                if (name == "round") return std::round(arg);
+                if (name == "log" || name == "ln") { if (arg <= 0) { ok = false; return 0; } return std::log(arg); }
+                if (name == "log10") { if (arg <= 0) { ok = false; return 0; } return std::log10(arg); }
+            }
             ok = false;
             return 0;
         }
@@ -197,6 +240,64 @@ int rankApp(const QString &name, const QString &query) {
         if (lower[i] == query[qi]) ++qi;
     return qi == query.size() ? 4 : -1;
 }
+
+struct EmojiEntry { const char *glyph; const char *name; const char *tags; };
+constexpr EmojiEntry kEmojis[] = {
+    {"😀","Улыбка","smile happy grin радость улыбка"},
+    {"😂","Смех до слёз","laugh joy lol смех ржач"},
+    {"🥰","Влюблённость","love heart affection любовь мило"},
+    {"😎","Крутой","cool sunglasses круто очки"},
+    {"🤔","Задумчивый","think hmm думаю вопрос"},
+    {"😴","Сонный","sleep tired сон спать"},
+    {"😭","Плач","cry sad грусть слёзы"},
+    {"😡","Злость","angry mad злость гнев"},
+    {"🤯","Взрыв мозга","mindblown shock шок мозг"},
+    {"🥳","Праздник","party celebrate праздник ура"},
+    {"👍","Класс","thumbs up ok лайк да хорошо"},
+    {"👎","Дизлайк","thumbs down no нет плохо"},
+    {"👏","Аплодисменты","clap bravo хлопки браво"},
+    {"🙏","Спасибо","pray thanks please спасибо пожалуйста"},
+    {"🤝","Рукопожатие","handshake deal сделка привет"},
+    {"✌️","Победа","peace victory мир победа"},
+    {"💪","Сила","muscle strong сила мощь"},
+    {"❤️","Красное сердце","heart love red сердце любовь"},
+    {"💜","Фиолетовое сердце","purple heart фиолетовое сердце lunaria"},
+    {"💙","Синее сердце","blue heart синее сердце"},
+    {"🔥","Огонь","fire hot lit огонь жара топ"},
+    {"✨","Искры","sparkles magic stars искры магия"},
+    {"⭐","Звезда","star favorite звезда избранное"},
+    {"🌙","Луна","moon night lunaria луна ночь"},
+    {"☀️","Солнце","sun sunny day солнце день"},
+    {"❄️","Снежинка","snow cold winter снег зима"},
+    {"🌧️","Дождь","rain weather дождь погода"},
+    {"⚡","Молния","lightning fast power молния быстро"},
+    {"🎵","Нота","music note song музыка песня"},
+    {"🎧","Наушники","headphones audio наушники звук"},
+    {"🎮","Геймпад","game gaming controller игра геймпад"},
+    {"💻","Ноутбук","laptop computer code ноутбук код"},
+    {"🖥️","Монитор","desktop pc monitor компьютер монитор"},
+    {"📱","Телефон","phone mobile телефон смартфон"},
+    {"📷","Камера","camera photo скриншот фото"},
+    {"📁","Папка","folder files directory папка файлы"},
+    {"📄","Документ","file document text файл документ"},
+    {"🔒","Замок","lock security password замок пароль"},
+    {"🔑","Ключ","key access ключ доступ"},
+    {"⚙️","Настройки","settings gear config настройки"},
+    {"✅","Готово","check done ok yes готово верно"},
+    {"❌","Отмена","cross error no ошибка нет"},
+    {"⚠️","Внимание","warning alert внимание предупреждение"},
+    {"ℹ️","Информация","info help инфо справка"},
+    {"🚀","Ракета","rocket launch fast ракета запуск"},
+    {"☕","Кофе","coffee awake break кофе перерыв"},
+    {"🍕","Пицца","pizza food еда пицца"},
+    {"🐱","Котик","cat kitty pet кот котик"},
+    {"🐶","Собака","dog puppy pet собака пёс"},
+    {"🎉","Хлопушка","tada confetti party ура салют"},
+    {"💡","Идея","bulb idea light идея мысль"},
+    {"📌","Булавка","pin закреп пин"},
+    {"🔔","Колокольчик","bell notification уведомление"},
+    {"📋","Буфер обмена","clipboard copy paste буфер"}
+};
 }
 
 Desktop::Desktop(bool preview) : tiling(preview || QCoreApplication::arguments().contains("--smoke")), demo(preview) {
@@ -218,6 +319,13 @@ Desktop::Desktop(bool preview) : tiling(preview || QCoreApplication::arguments()
     cpuBrand = readCpuBrand();
     cpuThreads = int(GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
     if (!demo) {
+        barEdge = prefs.value("barPosition", "left").toString();
+        clipEnabled = prefs.value("clipboardHistory", true).toBool();
+        clipPersist = prefs.value("clipboardPersist", false).toBool();
+        for (const auto &fav : prefs.value("launcher/favorites").toStringList())
+            if (!fav.isEmpty()) favoritePaths.insert(fav);
+        if (clipEnabled && clipPersist) loadClipboard();
+
         for (const auto &folder : QStandardPaths::standardLocations(QStandardPaths::ApplicationsLocation)) {
             QDirIterator it(folder, {"*.lnk"}, QDir::Files, QDirIterator::Subdirectories);
             while (it.hasNext()) {
@@ -230,11 +338,17 @@ Desktop::Desktop(bool preview) : tiling(preview || QCoreApplication::arguments()
         std::sort(apps.begin(), apps.end(), [](const App &a, const App &b) {
             return a.name.localeAwareCompare(b.name) < 0;
         });
+        if (auto *clip = QGuiApplication::clipboard())
+            connect(clip, &QClipboard::dataChanged, this, &Desktop::onClipboardDataChanged);
     } else {
         entries = {"Проводник", "Параметры", "Блокнот"};
         current = 1;
         activeTitle = entries[current].toString();
         for (const auto &entry : entries) apps.append({entry.toString(), {}});
+        clipHistory = {
+            QVariantMap{{"text", "https://github.com/Drkalkylwhite/LunariaShell"}, {"time", "12:04"}},
+            QVariantMap{{"text", "cmake --build build"}, {"time", "11:52"}}
+        };
     }
     sample();
     connect(&timer, &QTimer::timeout, this, &Desktop::refresh);
@@ -246,8 +360,10 @@ Desktop::Desktop(bool preview) : tiling(preview || QCoreApplication::arguments()
             if (result >= 0) confirmedBrightness = result;
             if (pendingBrightness >= 0) {
                 const int next = pendingBrightness;
+                HMONITOR nextMon = pendingBrightnessMon;
                 pendingBrightness = -1;
-                runBrightness(next);
+                pendingBrightnessMon = nullptr;
+                runBrightness(next, nextMon);
                 return;
             }
             metrics["brightness"] = confirmedBrightness;
@@ -260,6 +376,157 @@ Desktop::Desktop(bool preview) : tiling(preview || QCoreApplication::arguments()
 }
 
 Desktop::~Desktop() { release(); }
+
+void Desktop::setBarPosition(const QString &pos) {
+    if (!QStringList{"left","right","top","bottom"}.contains(pos) || barEdge == pos) return;
+    barEdge = pos;
+    place();
+}
+
+void Desktop::setGameMode(bool on) {
+    if (gameModeOn == on) return;
+    gameModeOn = on;
+    if (!demo) {
+        timer.setInterval(on ? 2000 : 800);
+        if (pointerTimer.isActive()) pointerTimer.setInterval(on ? 350 : 32);
+    }
+    tiling.update(handles, full || gameModeOn);
+}
+
+void Desktop::setDetailedTelemetry(bool on) {
+    if (detailedMetrics == on) return;
+    detailedMetrics = on;
+    if (on) sample();
+}
+
+void Desktop::setClipboardConfig(bool enabled, bool persist) {
+    clipEnabled = enabled;
+    clipPersist = persist;
+    if (!enabled) {
+        clipHistory.clear();
+        if (!demo) {
+            QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "CaelestiaWin", "Shell");
+            prefs.remove("clipboard/items");
+        }
+        emit clipboardChanged();
+    } else if (!persist && !demo) {
+        QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "CaelestiaWin", "Shell");
+        prefs.remove("clipboard/items");
+    } else if (persist && !demo) {
+        saveClipboard();
+    }
+}
+
+void Desktop::onClipboardDataChanged() {
+    if (demo || !clipEnabled) return;
+    auto *clip = QGuiApplication::clipboard();
+    if (!clip) return;
+    const auto text = clip->text().trimmed();
+    if (text.isEmpty() || text.size() > 4000) return;
+    clipHistory.removeIf([&](const QVariant &v) { return v.toMap()["text"].toString() == text; });
+    clipHistory.prepend(QVariantMap{
+        {"text", text},
+        {"time", QTime::currentTime().toString("HH:mm")}
+    });
+    while (clipHistory.size() > 40) clipHistory.removeLast();
+    if (clipPersist) saveClipboard();
+    emit clipboardChanged();
+}
+
+void Desktop::loadClipboard() {
+    QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "CaelestiaWin", "Shell");
+    const auto saved = prefs.value("clipboard/items").toStringList();
+    for (const auto &s : saved)
+        if (!s.isEmpty()) clipHistory << QVariantMap{{"text", s}, {"time", "—"}};
+}
+
+void Desktop::saveClipboard() {
+    if (demo || !clipPersist) return;
+    QStringList list;
+    for (const auto &v : std::as_const(clipHistory)) list << v.toMap()["text"].toString();
+    QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "CaelestiaWin", "Shell");
+    prefs.setValue("clipboard/items", list);
+}
+
+void Desktop::removeClipboardItem(int index) {
+    if (index < 0 || index >= clipHistory.size()) return;
+    clipHistory.removeAt(index);
+    if (clipPersist) saveClipboard();
+    emit clipboardChanged();
+}
+
+void Desktop::clearClipboard() {
+    clipHistory.clear();
+    if (!demo) {
+        QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "CaelestiaWin", "Shell");
+        prefs.remove("clipboard/items");
+    }
+    emit clipboardChanged();
+}
+
+void Desktop::applyBackdrop(QQuickWindow *window, const QString &mode, bool light) const {
+    if (!window || demo) return;
+    HWND hwnd = reinterpret_cast<HWND>(window->winId());
+    if (!hwnd) return;
+    const BOOL dark = light ? FALSE : TRUE;
+    constexpr DWORD kImmersiveDark = 20;
+    constexpr DWORD kCornerPref = 33;
+    constexpr DWORD kSystemBackdrop = 38;
+    DwmSetWindowAttribute(hwnd, kImmersiveDark, &dark, sizeof(dark));
+    DWORD corner = 2; // DWMWCP_ROUND
+    DwmSetWindowAttribute(hwnd, kCornerPref, &corner, sizeof(corner));
+    DWORD backdropType = 1; // DWMSBT_NONE
+    if (mode == "mica") backdropType = 2;      // DWMSBT_MAINWINDOW
+    else if (mode == "acrylic") backdropType = 3; // DWMSBT_TRANSIENTWINDOW
+    DwmSetWindowAttribute(hwnd, kSystemBackdrop, &backdropType, sizeof(backdropType));
+}
+
+QString Desktop::windowExe(int index) const {
+    HWND w = handles.value(index);
+    if (!w) return {};
+    DWORD pid = 0;
+    GetWindowThreadProcessId(w, &pid);
+    if (!pid) return {};
+    HANDLE proc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!proc) return {};
+    wchar_t path[MAX_PATH * 4]{};
+    DWORD len = MAX_PATH * 4;
+    QString exe;
+    if (QueryFullProcessImageNameW(proc, 0, path, &len))
+        exe = QFileInfo(QString::fromWCharArray(path)).fileName();
+    CloseHandle(proc);
+    return exe;
+}
+
+int Desktop::windowDesktop(int index) const {
+    if (demo) return index % 3;
+    HWND w = handles.value(index);
+    if (!w || !IsWindow(w)) return -1;
+    ComPtr<IVirtualDesktopManager> vdm;
+    if (FAILED(CoCreateInstance(CLSID_VirtualDesktopManager, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&vdm)))) return -1;
+    GUID winGuid{};
+    if (FAILED(vdm->GetWindowDesktopId(w, &winGuid))) return -1;
+    const auto guids = readDesktopGuids();
+    for (int i = 0; i < guids.size(); ++i)
+        if (IsEqualGUID(guids[i], winGuid)) return i;
+    return -1;
+}
+
+bool Desktop::moveWindowToDesktop(int windowIndex, int desktopIndex) {
+    if (demo) return true;
+    HWND w = handles.value(windowIndex);
+    if (!w || !IsWindow(w)) return false;
+    const auto guids = readDesktopGuids();
+    if (desktopIndex < 0 || desktopIndex >= guids.size()) return false;
+    ComPtr<IVirtualDesktopManager> vdm;
+    if (FAILED(CoCreateInstance(CLSID_VirtualDesktopManager, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&vdm)))) return false;
+    const bool ok = SUCCEEDED(vdm->MoveWindowToDesktop(w, guids[desktopIndex]));
+    if (ok) {
+        emit notice(QString("Окно перенесено на стол %1").arg(desktopIndex + 1));
+        QTimer::singleShot(120, this, &Desktop::refresh);
+    }
+    return ok;
+}
 
 namespace {
 const auto runKey=QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run");
@@ -279,6 +546,7 @@ bool Desktop::setStartup(bool enabled) {
     emit bindingsChanged();
     return run.status()==QSettings::NoError && startup()==enabled;
 }
+
 QString Desktop::bindKey(int index,int key,int modifiers) {
     if (index<0 || index>=bindings.size()) return "Нет такой команды";
     auto hk=bindings[index].toMap();
@@ -309,7 +577,6 @@ QString Desktop::bindKey(int index,int key,int modifiers) {
     if (!demo) {
         if (!data.hWnd) return "Нет активной панели";
         if (vk!=hk["vk"] || mods!=hk["mods"] || hk["conflict"].toBool()) {
-            // Reserve the combination before releasing the old one.
             if (!RegisterHotKey(data.hWnd,100+id,mods|MOD_NOREPEAT,vk)) return "Сочетание занято в Windows";
             UnregisterHotKey(data.hWnd,100+id);
             UnregisterHotKey(data.hWnd,id);
@@ -352,10 +619,9 @@ bool Desktop::attach(QQuickWindow *bar) {
         }
     }
     emit bindingsChanged();
-    // Transparent edge windows can lose hit testing when Explorer changes Z order.
-    // Use Qt desktop coordinates so the hit zones match the QML geometry at any DPI.
     if (!QCoreApplication::arguments().contains("--smoke")) {
         connect(&pointerTimer, &QTimer::timeout, this, [this] {
+            if (gameModeOn && full) return;
             const bool down = (GetAsyncKeyState(VK_LBUTTON) | GetAsyncKeyState(VK_RBUTTON) |
                                GetAsyncKeyState(VK_MBUTTON)) & 0x8000;
             emit pointerSample(QCursor::pos(), down);
@@ -391,7 +657,7 @@ void Desktop::addBar(QQuickWindow *window) {
     APPBARDATA item{sizeof(APPBARDATA)};
     item.hWnd=reinterpret_cast<HWND>(window->winId());
     item.uCallbackMessage=callback;
-    item.uEdge=ABE_LEFT;
+    item.uEdge = barEdge == "right" ? ABE_RIGHT : barEdge == "top" ? ABE_TOP : barEdge == "bottom" ? ABE_BOTTOM : ABE_LEFT;
     if (SHAppBarMessage(ABM_NEW,&item)) {
         extraBars.insert(quintptr(item.hWnd),item);
         place();
@@ -407,19 +673,28 @@ void Desktop::dropBar(QQuickWindow *window) {
 void Desktop::place() {
     if (!registered || placing) return;
     QScopedValueRollback<bool> guard(placing, true);
-    auto reserve=[](APPBARDATA &item,bool primary) {
+    const UINT edge = barEdge == "right" ? ABE_RIGHT : barEdge == "top" ? ABE_TOP : barEdge == "bottom" ? ABE_BOTTOM : ABE_LEFT;
+    auto reserve=[edge](APPBARDATA &item,bool primary) {
         MONITORINFO mi{sizeof(mi)};
         auto monitor=primary ? MonitorFromPoint({0,0},MONITOR_DEFAULTTOPRIMARY) :
                                MonitorFromWindow(item.hWnd,MONITOR_DEFAULTTONEAREST);
         if (!GetMonitorInfoW(monitor,&mi)) return;
-        const int width=MulDiv(52,GetDpiForWindow(item.hWnd),96);
-        item.rc=mi.rcMonitor;
-        item.rc.right=item.rc.left+width;
+        const int thickness = MulDiv(52, GetDpiForWindow(item.hWnd), 96);
+        item.uEdge = edge;
+        item.rc = mi.rcMonitor;
+        if (edge == ABE_LEFT) item.rc.right = item.rc.left + thickness;
+        else if (edge == ABE_RIGHT) item.rc.left = item.rc.right - thickness;
+        else if (edge == ABE_TOP) item.rc.bottom = item.rc.top + thickness;
+        else item.rc.top = item.rc.bottom - thickness;
         SHAppBarMessage(ABM_QUERYPOS,&item);
-        item.rc.right=item.rc.left+width;
+        if (edge == ABE_LEFT) item.rc.right = item.rc.left + thickness;
+        else if (edge == ABE_RIGHT) item.rc.left = item.rc.right - thickness;
+        else if (edge == ABE_TOP) item.rc.bottom = item.rc.top + thickness;
+        else item.rc.top = item.rc.bottom - thickness;
         SHAppBarMessage(ABM_SETPOS,&item);
-        SetWindowPos(item.hWnd,nullptr,item.rc.left,item.rc.top,width,
-                     item.rc.bottom-item.rc.top,SWP_NOZORDER|SWP_NOACTIVATE);
+        SetWindowPos(item.hWnd,nullptr,item.rc.left,item.rc.top,
+                     item.rc.right - item.rc.left, item.rc.bottom - item.rc.top,
+                     SWP_NOZORDER|SWP_NOACTIVATE);
     };
     reserve(data,true);
     for (auto &entry:extraBars) reserve(entry,false);
@@ -461,7 +736,6 @@ bool Desktop::nativeEventFilter(const QByteArray &eventType, void *message, qint
                (m->message == callback && m->wParam == ABN_POSCHANGED && !placing)) {
         QTimer::singleShot(100, this, &Desktop::place);
     } else if (m->message == callback && m->wParam == ABN_FULLSCREENAPP) {
-        // Explorer can report a transient fullscreen window during appbar changes.
         QTimer::singleShot(80, this, &Desktop::updateFullscreen);
     }
     return false;
@@ -469,23 +743,33 @@ bool Desktop::nativeEventFilter(const QByteArray &eventType, void *message, qint
 
 void Desktop::updateFullscreen() {
     if (!registered) return;
+    QUERY_USER_NOTIFICATION_STATE quns = QUNS_ACCEPTS_NOTIFICATIONS;
+    const bool d3dFs = SUCCEEDED(SHQueryUserNotificationState(&quns)) && quns == QUNS_RUNNING_D3D_FULL_SCREEN;
     const auto window = GetForegroundWindow();
     DWORD pid = 0;
     GetWindowThreadProcessId(window, &pid);
-    RECT client{};
+    RECT winRect{}, client{};
     POINT origin{};
     wchar_t cls[128]{};
     GetClassNameW(window, cls, 128);
-    const bool candidate = window && pid != GetCurrentProcessId() && window != GetShellWindow() &&
+    const bool validWin = window && pid != GetCurrentProcessId() && window != GetShellWindow() &&
         wcscmp(cls, L"WorkerW") && wcscmp(cls, L"Progman") && wcscmp(cls, L"Shell_TrayWnd") && wcscmp(cls, L"Shell_SecondaryTrayWnd") &&
-        IsWindowVisible(window) && !IsIconic(window) && !IsZoomed(window) &&
+        IsWindowVisible(window) && !IsIconic(window) && GetWindowRect(window, &winRect) &&
         GetClientRect(window, &client) && ClientToScreen(window, &origin);
+    const LONG_PTR style = validWin ? GetWindowLongPtrW(window, GWL_STYLE) : 0;
+    const bool borderless = validWin && !(style & WS_CAPTION);
     auto check=[&](HWND hwnd) {
         MONITORINFO mi{sizeof(mi)};
         const auto &rect=mi.rcMonitor;
-        const bool active=candidate && GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&mi) &&
-            origin.x==rect.left && origin.y==rect.top && client.right==rect.right-rect.left &&
-            client.bottom==rect.bottom-rect.top;
+        const bool monOk = GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&mi) != 0;
+        const bool sameMon = validWin && monOk && MonitorFromWindow(window, MONITOR_DEFAULTTONULL) == MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        const bool coversClient = sameMon && !IsZoomed(window) &&
+            origin.x <= rect.left && origin.y <= rect.top &&
+            (origin.x + client.right) >= rect.right && (origin.y + client.bottom) >= rect.bottom;
+        const bool coversBorderless = sameMon && borderless &&
+            winRect.left <= rect.left && winRect.top <= rect.top &&
+            winRect.right >= rect.right && winRect.bottom >= rect.bottom;
+        const bool active = coversClient || coversBorderless || (d3dFs && sameMon);
         const auto key=quintptr(hwnd);
         if (lowered.contains(key)==active) return active;
         if (active) lowered.insert(key); else lowered.remove(key);
@@ -502,12 +786,12 @@ void Desktop::refresh() {
     updateFullscreen();
     QList<HWND> found;
     EnumWindows(collect, reinterpret_cast<LPARAM>(&found));
-    // Keep slot order stable when the foreground window changes.
 
     handles.removeIf([&](HWND w) { return !found.contains(w); });
     for (auto w : found) if (!handles.contains(w)) handles.append(w);
-    tiling.update(handles,full);
+    tiling.update(handles, full || gameModeOn);
     HWND fg = GetForegroundWindow();
+    tiling.setFocused(fg);
     int index = int(handles.indexOf(fg));
 
     QVariantList list;
@@ -577,15 +861,18 @@ void Desktop::sample() {
     if (demo) {
         metrics["micAvailable"] = true;
         if (!metrics.contains("micMuted")) metrics["micMuted"] = false;
+        metrics["micVolume"] = 80;
         metrics["volume"] = 64;
         metrics["muted"] = false;
     } else {
         const auto mic = speaker(eCapture);
         BOOL off = FALSE;
+        float micLvl = 0;
         metrics["micAvailable"] = mic && SUCCEEDED(mic->GetMute(&off));
         metrics["micMuted"] = bool(off);
+        metrics["micVolume"] = mic && SUCCEEDED(mic->GetMasterVolumeLevelScalar(&micLvl)) ? qRound(micLvl * 100) : -1;
     }
-    telemetry.sampleInto(metrics, demo);
+    telemetry.sampleInto(metrics, demo, detailedMetrics);
     emit statsChanged();
 }
 
@@ -599,6 +886,7 @@ void Desktop::setKeepAwake(bool enabled) {
 void Desktop::refreshAudio() {
     sessions = telemetry.audioSessions(demo);
     if (!demo || devices.isEmpty()) devices = telemetry.audioDevices(demo);
+    if (!demo || inputs.isEmpty()) inputs = telemetry.audioInputDevices(demo);
     emit audioAppsChanged();
 }
 
@@ -621,6 +909,25 @@ bool Desktop::selectOutput(const QString &id) {
     return false;
 }
 
+bool Desktop::selectInput(const QString &id) {
+    for (auto &item : inputs) {
+        if (item.toMap()["id"].toString() != id) continue;
+        if (demo) {
+            for (auto &row : inputs) {
+                auto entry = row.toMap();
+                entry["active"] = entry["id"] == id;
+                row = entry;
+            }
+            emit audioAppsChanged();
+            return true;
+        }
+        const bool ok = Telemetry::selectInput(id);
+        QTimer::singleShot(250, this, &Desktop::refreshAudio);
+        return ok;
+    }
+    return false;
+}
+
 void Desktop::toggleMic() {
     if (demo) {
         metrics["micMuted"] = !metrics["micMuted"].toBool();
@@ -636,18 +943,33 @@ void Desktop::toggleMic() {
     sample();
 }
 
-void Desktop::runBrightness(int target) {
-    requestedBrightness = target;
-    brightnessJob.setFuture(QtConcurrent::run(&Telemetry::brightness, target));
+void Desktop::setMicVolume(int value) {
+    value = qBound(0, value, 100);
+    if (demo) {
+        metrics["micVolume"] = value;
+        emit statsChanged();
+        return;
+    }
+    if (auto mic = speaker(eCapture)) {
+        mic->SetMasterVolumeLevelScalar(value / 100.f, nullptr);
+        metrics["micVolume"] = value;
+        emit statsChanged();
+    }
 }
 
-void Desktop::setBrightness(int value) {
+void Desktop::runBrightness(int target, HMONITOR monitor) {
+    requestedBrightness = target;
+    brightnessJob.setFuture(QtConcurrent::run(&Telemetry::brightness, target, monitor));
+}
+
+void Desktop::setBrightness(int value, QQuickWindow *window) {
     value = qBound(0, value, 100);
+    HMONITOR mon = nullptr;
+    if (window) mon = MonitorFromWindow(reinterpret_cast<HWND>(window->winId()), MONITOR_DEFAULTTONEAREST);
     if (!demo) {
         if (confirmedBrightness < 0) return;
-        // Keep only the newest drag position while the monitor processes a write.
-        if (requestedBrightness >= 0) pendingBrightness = value;
-        else runBrightness(value);
+        if (requestedBrightness >= 0) { pendingBrightness = value; pendingBrightnessMon = mon; }
+        else runBrightness(value, mon);
     }
     metrics["brightness"] = value;
     emit statsChanged();
@@ -657,7 +979,6 @@ void Desktop::setBrightness(int value) {
 void Desktop::sendToBottom(QQuickWindow *window) const {
     if (!window) return;
     if (auto hwnd = reinterpret_cast<HWND>(window->winId())) {
-        // Never lower an owned tool window together with the whole shell.
         if (GetWindow(hwnd, GW_OWNER)) return;
         SetWindowPos(hwnd, HWND_BOTTOM, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING);
@@ -747,6 +1068,26 @@ QStringList Desktop::shortcuts() const {
     return paths;
 }
 
+bool Desktop::isFavorite(int appIndex) const {
+    if (appIndex < 0 || appIndex >= apps.size()) return false;
+    const auto key = apps[appIndex].path.isEmpty() ? apps[appIndex].name : apps[appIndex].path;
+    return favoritePaths.contains(key);
+}
+
+bool Desktop::toggleFavorite(int appIndex) {
+    if (appIndex < 0 || appIndex >= apps.size()) return false;
+    const auto key = apps[appIndex].path.isEmpty() ? apps[appIndex].name : apps[appIndex].path;
+    bool nowFav = false;
+    if (favoritePaths.contains(key)) favoritePaths.remove(key);
+    else { favoritePaths.insert(key); nowFav = true; }
+    if (!demo) {
+        QSettings prefs(QSettings::IniFormat, QSettings::UserScope, "CaelestiaWin", "Shell");
+        prefs.setValue("launcher/favorites", QStringList(favoritePaths.begin(), favoritePaths.end()));
+    }
+    emit favoritesChanged();
+    return nowFav;
+}
+
 QVariantList Desktop::search(const QString &query) const {
     QVariantList results;
     const auto trimmed = query.trimmed();
@@ -757,19 +1098,112 @@ QVariantList Desktop::search(const QString &query) const {
         if (trimmed.startsWith('=')) return results;
     }
     const auto lower = trimmed.toLower();
-    struct Scored { int rank; int idx; };
+    struct Scored { int rank; bool fav; int idx; };
     QList<Scored> matches;
     for (int i = 0; i < apps.size(); ++i) {
         const int r = rankApp(apps[i].name, lower);
-        if (r >= 0) matches.append({r, i});
+        if (r >= 0) matches.append({r, isFavorite(i), i});
     }
     std::stable_sort(matches.begin(), matches.end(), [](const Scored &a, const Scored &b) {
+        if (a.fav != b.fav) return a.fav;
         return a.rank < b.rank;
     });
     for (const auto &m : matches)
         results.append(QVariantMap{{"kind", "app"}, {"name", apps[m.idx].name}, {"index", m.idx},
+                                   {"favorite", m.fav},
                                    {"folder", demo ? QStringLiteral("Windows") : QFileInfo(apps[m.idx].path).dir().dirName()}});
     return results;
+}
+
+QVariantList Desktop::searchFiles(const QString &query) const {
+    QVariantList out;
+    const auto q = query.trimmed();
+    if (demo) {
+        const QList<QPair<QString,QString>> samples{
+            {"README.md", "Документы\\LunariaShell"},
+            {"Отчёт_2026.pdf", "Документы"},
+            {"wallpaper.png", "Изображения"}
+        };
+        for (const auto &s : samples) {
+            if (q.isEmpty() || s.first.contains(q, Qt::CaseInsensitive))
+                out << QVariantMap{{"kind", "file"}, {"name", s.first}, {"path", ""}, {"folder", s.second}, {"isDir", false}};
+        }
+        return out;
+    }
+    // Direct directory browsing if user types an absolute path (e.g. C:\Users\...)
+    if (q.size() >= 2 && q[1] == ':') {
+        QFileInfo fi(q);
+        QDir dir(fi.isDir() ? q : fi.absolutePath());
+        const QString filter = fi.isDir() ? QString() : fi.fileName().toLower();
+        if (dir.exists()) {
+            const auto list = dir.entryInfoList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot, QDir::DirsFirst | QDir::Name);
+            for (const auto &e : list) {
+                if (!filter.isEmpty() && !e.fileName().toLower().contains(filter)) continue;
+                out << QVariantMap{{"kind", "file"}, {"name", e.fileName()},
+                                   {"path", QDir::toNativeSeparators(e.absoluteFilePath())},
+                                   {"folder", QDir::toNativeSeparators(dir.absolutePath())},
+                                   {"isDir", e.isDir()}};
+                if (out.size() >= 24) break;
+            }
+        }
+        return out;
+    }
+    const auto lower = q.toLower();
+    const QList<QStandardPaths::StandardLocation> roots{
+        QStandardPaths::DesktopLocation,
+        QStandardPaths::DocumentsLocation,
+        QStandardPaths::DownloadLocation,
+        QStandardPaths::PicturesLocation,
+        QStandardPaths::MusicLocation,
+        QStandardPaths::MoviesLocation
+    };
+    QSet<QString> seen;
+    int scanned = 0;
+    for (auto loc : roots) {
+        const auto rootDir = QStandardPaths::writableLocation(loc);
+        if (rootDir.isEmpty() || seen.contains(rootDir)) continue;
+        seen.insert(rootDir);
+        QDirIterator it(rootDir, QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
+        while (it.hasNext() && scanned < 1800 && out.size() < 24) {
+            it.next();
+            ++scanned;
+            const auto fi = it.fileInfo();
+            const auto name = fi.fileName();
+            if (name.startsWith('.')) continue;
+            if (!lower.isEmpty() && !name.toLower().contains(lower)) continue;
+            out << QVariantMap{
+                {"kind", "file"}, {"name", name},
+                {"path", QDir::toNativeSeparators(fi.absoluteFilePath())},
+                {"folder", QDir::toNativeSeparators(fi.absolutePath())},
+                {"isDir", fi.isDir()}
+            };
+        }
+        if (out.size() >= 24) break;
+    }
+    return out;
+}
+
+QVariantList Desktop::searchEmoji(const QString &query) const {
+    QVariantList out;
+    const auto q = query.trimmed().toLower();
+    for (const auto &e : kEmojis) {
+        const auto name = QString::fromUtf8(e.name);
+        const auto tags = QString::fromUtf8(e.tags);
+        if (q.isEmpty() || name.toLower().contains(q) || tags.toLower().contains(q)) {
+            out << QVariantMap{
+                {"kind", "emoji"},
+                {"glyph", QString::fromUtf8(e.glyph)},
+                {"name", name},
+                {"folder", QStringLiteral("Эмодзи · Enter копирует")},
+                {"value", QString::fromUtf8(e.glyph)}
+            };
+        }
+    }
+    return out;
+}
+
+bool Desktop::openPath(const QString &path) const {
+    return !demo && !path.isEmpty() && QDesktopServices::openUrl(QUrl::fromLocalFile(path));
 }
 
 void Desktop::copyText(const QString &text) const {
@@ -790,11 +1224,11 @@ bool Desktop::test() {
         return v.has_value() && *v == expected;
     };
     if (!check("2+2", "4") || !check("= 1920 / 16 * 9", "1080") ||
-        !check("(10 + 5) * 2 - 4", "26") || !check("= 2^10", "1024")) return false;
+        !check("(10 + 5) * 2 - 4", "26") || !check("= 2^10", "1024") ||
+        !check("= sqrt(144)", "12") || !check("= 0xFF", "255")) return false;
     if (evaluateCalc("10 / 0").has_value() || evaluateCalc("hello").has_value()) return false;
     if (rankApp("Telegram", "tel") != 1 || rankApp("Visual Studio Code", "code") != 2 ||
         rankApp("Notepad", "npd") != 4 || rankApp("Notepad", "xyz") != -1) return false;
-    // Verify posted WM_HOTKEY messages fire toggle() exactly once (not twice via dispatcher+generic).
     QWindow dummy;
     dummy.setFlags(Qt::Tool | Qt::FramelessWindowHint);
     dummy.setGeometry(-200, -200, 10, 10);
@@ -802,6 +1236,7 @@ bool Desktop::test() {
     HWND hwnd = reinterpret_cast<HWND>(dummy.winId());
     if (!hwnd) return false;
     Desktop bridge(true);
+    if (bridge.searchEmoji("луна").isEmpty() || bridge.searchFiles("").isEmpty()) return false;
     bridge.data.hWnd = hwnd;
     QStringList received;
     QObject::connect(&bridge, &Desktop::toggle, [&](const QString &page) { received << page; });

@@ -5,6 +5,37 @@
 #include <shellapi.h>
 #include <string>
 
+namespace {
+constexpr auto kRegPath = L"Software\\CaelestiaWin\\TaskbarRestore";
+
+void savePriorState(DWORD priorState, bool active) {
+    HKEY key = nullptr;
+    if (RegCreateKeyExW(HKEY_CURRENT_USER, kRegPath, 0, nullptr, 0, KEY_SET_VALUE, nullptr, &key, nullptr) == ERROR_SUCCESS) {
+        DWORD act = active ? 1 : 0;
+        RegSetValueExW(key, L"PriorState", 0, REG_DWORD, reinterpret_cast<const BYTE *>(&priorState), sizeof(priorState));
+        RegSetValueExW(key, L"Active", 0, REG_DWORD, reinterpret_cast<const BYTE *>(&act), sizeof(act));
+        RegCloseKey(key);
+    }
+}
+
+bool loadPriorState(DWORD &priorState) {
+    DWORD active = 0, size = sizeof(active);
+    if (RegGetValueW(HKEY_CURRENT_USER, kRegPath, L"Active", RRF_RT_REG_DWORD, nullptr, &active, &size) != ERROR_SUCCESS || !active)
+        return false;
+    size = sizeof(priorState);
+    return RegGetValueW(HKEY_CURRENT_USER, kRegPath, L"PriorState", RRF_RT_REG_DWORD, nullptr, &priorState, &size) == ERROR_SUCCESS;
+}
+
+void clearRestoreFlag() {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kRegPath, 0, KEY_SET_VALUE, &key) == ERROR_SUCCESS) {
+        DWORD act = 0;
+        RegSetValueExW(key, L"Active", 0, REG_DWORD, reinterpret_cast<const BYTE *>(&act), sizeof(act));
+        RegCloseKey(key);
+    }
+}
+}
+
 static void taskbars(bool show) {
     for (auto cls : {L"Shell_TrayWnd",L"Shell_SecondaryTrayWnd"}) {
         HWND w=nullptr;
@@ -48,14 +79,24 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR args,int) {
         if (signal) {
             SetEvent(signal);
             CloseHandle(signal);
+            Sleep(180);
         } else {
             APPBARDATA data{sizeof(data)};
             data.hWnd=FindWindowW(L"Shell_TrayWnd",nullptr);
-            const auto state=SHAppBarMessage(ABM_GETSTATE,&data);
-            if (state&ABS_AUTOHIDE) {
-                data.lParam=state&~ABS_AUTOHIDE;
-                SHAppBarMessage(ABM_SETSTATE,&data);
+            DWORD savedPrior = 0;
+            if (loadPriorState(savedPrior)) {
+                if (!(savedPrior & ABS_AUTOHIDE)) {
+                    data.lParam = savedPrior;
+                    SHAppBarMessage(ABM_SETSTATE, &data);
+                }
+            } else {
+                const auto state=SHAppBarMessage(ABM_GETSTATE,&data);
+                if (state&ABS_AUTOHIDE) {
+                    data.lParam=state&~ABS_AUTOHIDE;
+                    SHAppBarMessage(ABM_SETSTATE,&data);
+                }
             }
+            clearRestoreFlag();
         }
         taskbars(true);
         return 0;
@@ -74,13 +115,15 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR args,int) {
     HANDLE handles[]={app,stop};
     APPBARDATA data{sizeof(data)};
     data.hWnd=FindWindowW(L"Shell_TrayWnd",nullptr);
-    const auto prior=SHAppBarMessage(ABM_GETSTATE,&data);
+    DWORD prior = static_cast<DWORD>(SHAppBarMessage(ABM_GETSTATE,&data));
+    // If a previous guard was killed abnormally, inherit its saved original state instead of ABS_AUTOHIDE.
+    DWORD recovered = 0;
+    if (loadPriorState(recovered)) prior = recovered;
+    savePriorState(prior, true);
     if (!(prior&ABS_AUTOHIDE)) {
         data.lParam=prior|ABS_AUTOHIDE;
         SHAppBarMessage(ABM_SETSTATE,&data);
     }
-    // Only the explicit tray operation owns the temporary access event.
-    // Probe and release it each tick so an unexpected client exit cannot latch it.
     while (WaitForMultipleObjects(2,handles,FALSE,120)==WAIT_TIMEOUT) {
         HANDLE reading=OpenEventW(SYNCHRONIZE,FALSE,L"Local\\CaelestiaWin.ReadTray");
         const bool allow=reading && WaitForSingleObject(reading,0)==WAIT_OBJECT_0;
@@ -93,6 +136,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR args,int) {
         data.lParam=prior;
         SHAppBarMessage(ABM_SETSTATE,&data);
     }
+    clearRestoreFlag();
     CloseHandle(app);
     CloseHandle(stop);
     return 0;

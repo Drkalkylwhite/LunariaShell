@@ -1,5 +1,6 @@
 #include "Capture.h"
 #include <QClipboard>
+#include <QCursor>
 #include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
@@ -13,15 +14,26 @@
 #include <cmath>
 
 namespace {
-QImage grabPrimaryScreen() {
-    const int w = GetSystemMetrics(SM_CXSCREEN);
-    const int h = GetSystemMetrics(SM_CYSCREEN);
+QImage grabActiveScreen(QRect &physRect) {
+    POINT pt{};
+    GetCursorPos(&pt);
+    HMONITOR mon = MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO mi{sizeof(mi)};
+    if (mon && GetMonitorInfoW(mon, &mi)) {
+        physRect = QRect(mi.rcMonitor.left, mi.rcMonitor.top,
+                         mi.rcMonitor.right - mi.rcMonitor.left,
+                         mi.rcMonitor.bottom - mi.rcMonitor.top);
+    } else {
+        physRect = QRect(0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+    }
+    const int w = physRect.width();
+    const int h = physRect.height();
     if (w <= 0 || h <= 0) return {};
     HDC screen = GetDC(nullptr);
     HDC mem = CreateCompatibleDC(screen);
     HBITMAP bmp = CreateCompatibleBitmap(screen, w, h);
     auto old = SelectObject(mem, bmp);
-    const bool ok = BitBlt(mem, 0, 0, w, h, screen, 0, 0, SRCCOPY | CAPTUREBLT) != 0;
+    const bool ok = BitBlt(mem, 0, 0, w, h, screen, physRect.x(), physRect.y(), SRCCOPY | CAPTUREBLT) != 0;
     SelectObject(mem, old);
     QImage img = ok ? QImage::fromHBITMAP(bmp).convertToFormat(QImage::Format_ARGB32) : QImage();
     DeleteObject(bmp);
@@ -85,7 +97,8 @@ QImage Capture::snapshot() const {
 }
 
 void Capture::begin() {
-    QImage img = demo ? QImage(1280, 720, QImage::Format_ARGB32) : grabPrimaryScreen();
+    QRect phys;
+    QImage img = demo ? QImage(1280, 720, QImage::Format_ARGB32) : grabActiveScreen(phys);
     if (demo) img.fill(QColor("#141724"));
     if (img.isNull()) { emit notice("Не удалось захватить экран"); return; }
     {
@@ -110,7 +123,9 @@ void Capture::cancel() {
 QImage Capture::composite(int x, int y, int w, int h, const QVariantList &strokes) const {
     QImage src = snapshot();
     if (src.isNull() || w < 4 || h < 4) return {};
-    const qreal dpr = qGuiApp && qGuiApp->primaryScreen() ? qGuiApp->primaryScreen()->devicePixelRatio() : 1.0;
+    auto *scr = qGuiApp ? QGuiApplication::screenAt(QCursor::pos()) : nullptr;
+    if (!scr && qGuiApp) scr = qGuiApp->primaryScreen();
+    const qreal dpr = scr ? scr->devicePixelRatio() : 1.0;
     const QRect crop = QRect(qRound(x * dpr), qRound(y * dpr), qRound(w * dpr), qRound(h * dpr)).intersected(src.rect());
     if (crop.isEmpty()) return {};
     QImage out = src.copy(crop);

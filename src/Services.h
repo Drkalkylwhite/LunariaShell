@@ -35,6 +35,10 @@ public:
     QVariantList spectrum() const { return specBands; }
     Q_INVOKABLE void option(QString key, QVariant value);
     Q_INVOKABLE void setScheme(QString id);
+    Q_INVOKABLE bool exportTheme(const QString &filePath);
+    Q_INVOKABLE bool importTheme(const QString &filePath);
+    Q_INVOKABLE void exportThemeDialog();
+    Q_INVOKABLE void importThemeDialog();
     Q_INVOKABLE void refreshWallpapers();
     Q_INVOKABLE void setWallpaper(QString path);
     Q_INVOKABLE void chooseWallpaper();
@@ -42,6 +46,7 @@ public:
     Q_INVOKABLE void workspace(int index);
     Q_INVOKABLE void shortcut(QString name);
     Q_INVOKABLE void play(QString command);
+    Q_INVOKABLE void seekMedia(double seconds);
     Q_INVOKABLE void selectPlayer(QString id);
     Q_INVOKABLE void listen(bool enabled);
     Q_INVOKABLE void requestLyrics();
@@ -62,11 +67,13 @@ private:
     void update();
     void pollDesktops();
     void request(QUrl url, bool geocode, int token);
+    bool loadLocalLyrics(const QString &title, const QString &artist);
     QSettings prefs;
     QNetworkAccessManager network;
     QTimer poll, desktopPoll, meter, forecastTimer;
     QFutureWatcher<QVariantMap> track;
     QVariantMap state, media, lyrics, weather;
+    QVariantMap customColors;
     QVariantList wallList, specBands;
     int listeners=0;
     Spectrum fft;

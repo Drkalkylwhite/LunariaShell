@@ -20,6 +20,7 @@ public:
 signals:
     void changed();
     void received();
+    void toastArrived(QString app, QString title, QString detail);
 private:
     void enable();
     void load();

@@ -19,9 +19,26 @@
 #include <QIcon>
 #include <objbase.h>
 
+namespace {
+LONG WINAPI crashRestoreFilter(EXCEPTION_POINTERS *) {
+    if (HANDLE stop = OpenEventW(EVENT_MODIFY_STATE, FALSE, L"Local\\CaelestiaWin.RestoreTaskbar")) {
+        SetEvent(stop);
+        CloseHandle(stop);
+    }
+    for (auto cls : {L"Shell_TrayWnd", L"Shell_SecondaryTrayWnd"}) {
+        HWND w = nullptr;
+        while ((w = FindWindowExW(nullptr, w, cls, nullptr)))
+            ShowWindowAsync(w, SW_SHOWNOACTIVATE);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+}
+
 int main(int argc, char **argv) {
+    SetUnhandledExceptionFilter(crashRestoreFilter);
     QGuiApplication app(argc, argv);
     app.setApplicationName("CaelestiaWin");
+    app.setApplicationVersion("0.7.0");
     const auto args = app.arguments();
     const bool preview = args.contains("--preview");
     const bool smoke = args.contains("--smoke");
@@ -68,7 +85,13 @@ int main(int argc, char **argv) {
         QTimer::singleShot(0,&probe,[&]{probe.request(false,{},{});});
         return app.exec();
     }
-    if (args.contains("--layout-test")) return (Tiling::test() && Desktop::test() && Services::test()) ? 0 : 13;
+    if (args.contains("--layout-test")) {
+        const bool tOk = Tiling::test();
+        const bool dOk = Desktop::test();
+        const bool sOk = Services::test();
+        qInfo() << "Layout test:" << "tiling" << tOk << "desktop" << dOk << "services" << sOk;
+        return (tOk && dOk && sOk) ? 0 : 13;
+    }
     Radios radios(preview || smoke);
     Tray tray(preview);
     Inbox inbox(preview || smoke);
@@ -91,6 +114,18 @@ int main(int argc, char **argv) {
     Desktop desktop(preview);
     Services services(preview);
     Capture capture(preview);
+
+    // Sync state changes from Services to Desktop (bar position, Game Mode, clipboard privacy)
+    auto syncServiceState = [&] {
+        const auto st = services.property("state").toMap();
+        desktop.setBarPosition(st.value("barPosition", "left").toString());
+        desktop.setGameMode(st.value("gameMode", false).toBool());
+        desktop.setClipboardConfig(st.value("clipboardHistory", true).toBool(),
+                                   st.value("clipboardPersist", false).toBool());
+    };
+    QObject::connect(&services, &Services::changed, &desktop, syncServiceState);
+    syncServiceState();
+
     int qmlWarnings = 0;
     QQmlApplicationEngine engine;
     if (preview || smoke) {
@@ -188,6 +223,8 @@ int main(int argc, char **argv) {
             desktop.refreshAudio();
             if (desktop.selectOutput("missing") || !desktop.selectOutput("demo-2") ||
                 !desktop.audioDevices().last().toMap()["active"].toBool()) return 19;
+            if (desktop.selectInput("missing") || !desktop.selectInput("mic-2") ||
+                !desktop.audioInputs().last().toMap()["active"].toBool()) return 19;
             desktop.toggleMic();
             if (!desktop.stats()["micMuted"].toBool()) return 19;
             desktop.toggleMic();
@@ -263,12 +300,9 @@ int main(int argc, char **argv) {
                             qInfo() << "Hover" << edge.name << panel->geometry();
                             break;
                         case 1: {
-                            // Reproduce leaving the trigger, crossing the panel and moving away.
                             emit desktop.pointerSample(ticks < 5 ? panel->geometry().center() : outside, false);
                             if (!opened) return app.exit(23);
                             if (ticks < 30) return;
-                            // Wait beyond the desktop clock's 2.5 s Z-order refresh.
-                            // A visible window behind another app cannot receive clicks.
                             const HWND drawer = reinterpret_cast<HWND>(panel->winId());
                             RECT bounds{};
                             GetWindowRect(drawer, &bounds);
