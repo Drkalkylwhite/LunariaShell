@@ -22,7 +22,7 @@ Window {
         const mode = services.state.backdrop || "solid"
         const light = !!services.state.light
         systemBridge.applyBackdrop(bar, mode, light)
-        systemBridge.applyBackdrop(panel, mode, light)
+        systemBridge.applyBackdrop(panel, "solid", light)
     }
     Component.onCompleted: syncBackdrop()
 

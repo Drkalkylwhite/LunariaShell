@@ -471,10 +471,15 @@ void Desktop::applyBackdrop(QQuickWindow *window, const QString &mode, bool ligh
     const BOOL dark = light ? FALSE : TRUE;
     constexpr DWORD kImmersiveDark = 20;
     constexpr DWORD kCornerPref = 33;
+    constexpr DWORD kBorderColor = 34;
     constexpr DWORD kSystemBackdrop = 38;
+    constexpr DWORD kCornerDoNotRound = 1; // DWMWCP_DONOTROUND — prevents native 1px DWM frame on transparent/docked windows
+    constexpr COLORREF kColorNone = 0xFFFFFFFE; // DWMWA_COLOR_NONE
     DwmSetWindowAttribute(hwnd, kImmersiveDark, &dark, sizeof(dark));
-    DWORD corner = 2; // DWMWCP_ROUND
+    DWORD corner = kCornerDoNotRound;
     DwmSetWindowAttribute(hwnd, kCornerPref, &corner, sizeof(corner));
+    COLORREF noBorder = kColorNone;
+    DwmSetWindowAttribute(hwnd, kBorderColor, &noBorder, sizeof(noBorder));
     DWORD backdropType = 1; // DWMSBT_NONE
     if (mode == "mica") backdropType = 2;      // DWMSBT_MAINWINDOW
     else if (mode == "acrylic") backdropType = 3; // DWMSBT_TRANSIENTWINDOW

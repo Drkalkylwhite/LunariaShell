@@ -7,11 +7,11 @@ Rectangle {
     readonly property int count: Math.max(1, services.state.count || 1)
     readonly property int active: Math.max(0, Math.min(4, services.state.current ?? 0))
     readonly property int pad: 4
-    readonly property int pillSize: Math.min(32, pitch - 2)
+    readonly property int pillSize: Math.min(30, pitch - 4)
 
-    width: horizontal ? (pitch * 5 + pad * 2) : 40
-    height: horizontal ? 40 : (pitch * 5 + pad * 2)
-    radius: 20
+    width: horizontal ? (pitch * 5 + pad * 2) : 38
+    height: horizontal ? 38 : (pitch * 5 + pad * 2)
+    radius: 19
     color: theme.card
     clip: true
 
@@ -92,8 +92,8 @@ Rectangle {
                         }
                         // M3 expressive shapes (Clover4, Cookie6, Cookie9, Sunny, SoftBurst, Diamond, Pentagon, Star)
                         const lobes = [4, 5, 6, 4, 8, 9, 12, 3, 7][variant]
-                        const amp = [0.22, 0.16, 0.14, 0.28, 0.13, 0.11, 0.09, 0.24, 0.15][variant] * morph
-                        const baseR = 7.4
+                        const amp = [0.20, 0.15, 0.13, 0.25, 0.11, 0.10, 0.08, 0.22, 0.14][variant] * morph
+                        const baseR = 6.2
                         const steps = 64
                         c.beginPath()
                         for (let i = 0; i <= steps; ++i) {
