@@ -41,7 +41,7 @@ Item {
         { kind:"cmd", id:"audio", glyph:"volume_up", name:"Звук и микшер", folder:"Громкость, устройства вывода и микрофон" },
         { kind:"cmd", id:"notifications", glyph:"notifications", name:"Уведомления", folder:"Центр уведомлений" },
         { kind:"cmd", id:"tray", glyph:"expand_less", name:"Системный трей", folder:"Значки приложений Windows" },
-        { kind:"cmd", id:"windows", glyph:"grid_view", name:"Окна и тайлинг", folder:"Обзор окон, Hyprland-раскладки и правила" },
+        { kind:"cmd", id:"windows", glyph:"grid_view", name:"Окна", folder:"Обзор окон и рабочие столы" + bar.shortcutName(9) },
         { kind:"cmd", id:"style", glyph:"tune", name:"Оформление", folder:"Тема, обои, Acrylic/Mica и расположение панели" },
         { kind:"cmd", id:"light", glyph: services.state.light ? "dark_mode" : "light_mode", name: services.state.light ? "Тёмная тема" : "Светлая тема", folder:"Переключить светлую / тёмную тему" },
         { kind:"cmd", id:"taskbar", glyph:"desktop_windows", name: taskbar.hidden ? "Показать панель Windows" : "Скрыть панель Windows", folder:"Переключить скрытие штатной панели" },

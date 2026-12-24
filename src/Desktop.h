@@ -1,7 +1,6 @@
 #pragma once
 #include <QObject>
 #include "Telemetry.h"
-#include "Tiling.h"
 #include "AppPaths.h"
 #include <memory>
 #include <QAbstractNativeEventFilter>
@@ -59,16 +58,11 @@ public:
     void addBar(QQuickWindow *window);
     void dropBar(QQuickWindow *window);
     bool preview() const { return demo; }
-    Q_INVOKABLE QString icon(int index) const { return QString::number(quintptr(handles.value(index))); }
+    Q_INVOKABLE QString icon(int index) const { return demo ? QString::number(index+1) : QString::number(quintptr(handles.value(index))); }
     Q_INVOKABLE QString windowExe(int index) const;
     Q_INVOKABLE int windowDesktop(int index) const;
+    Q_INVOKABLE QVariantMap windowDesktops() const;
     Q_INVOKABLE bool moveWindowToDesktop(int windowIndex, int desktopIndex);
-    Tiling tiling;
-    Q_INVOKABLE void tile(bool undo);
-    Q_INVOKABLE bool floating(int index) const { return tiling.floating(handles.value(index)); }
-    Q_INVOKABLE void toggleFloat(int index) { tiling.toggle(handles.value(index)); }
-    Q_INVOKABLE void promoteMaster(int index) { tiling.promoteMaster(handles.value(index)); }
-    Q_INVOKABLE void moveSlot(int index, int delta) { tiling.moveSlot(handles.value(index), delta); }
     Q_INVOKABLE void activate(int index);
     QStringList shortcuts() const;
     std::shared_ptr<AppPaths> appPaths() const { return pathStore; }
@@ -151,6 +145,7 @@ private:
     int requestedBrightness = -1;
     QTimer timer, pointerTimer;
     QList<HWND> handles;
+    QMap<int,int> demoWindowDesktops;
     bool full = false;
     struct App { QString name, path; };
     QList<App> apps;

@@ -303,10 +303,10 @@ constexpr EmojiEntry kEmojis[] = {
 };
 }
 
-Desktop::Desktop(bool preview) : tiling(preview || QCoreApplication::arguments().contains("--smoke")), demo(preview) {
+Desktop::Desktop(bool preview) : demo(preview) {
     QSettings prefs(QSettings::IniFormat,QSettings::UserScope,"CaelestiaWin","Shell");
-    const QStringList names{"Приложения","Уведомления","Обзор","Сеанс","Dock","Утилиты","Снимок","Микрофон","Настройки"};
-    const QList<int> defaults{VK_SPACE,'N','D','P','B','U','S','M',VK_OEM_COMMA};
+    const QStringList names{"Приложения","Уведомления","Обзор","Сеанс","Dock","Утилиты","Снимок","Микрофон","Настройки","Обзор окон"};
+    const QList<int> defaults{VK_SPACE,'N','D','P','B','U','S','M',VK_OEM_COMMA,'W'};
     for (int i=0;i<names.size();++i) {
         const int id=i<7 ? i+1 : i+2;
         const QString label="Ctrl+Alt+"+(i==0 ? QString("Space") : i==8 ? QString(",") : QString(QChar(defaults[i])));
@@ -496,7 +496,6 @@ void Desktop::setGameMode(bool on) {
         timer.setInterval(on ? 2000 : 800);
         if (pointerTimer.isActive()) pointerTimer.setInterval(on ? 350 : 32);
     }
-    tiling.update(handles, full || gameModeOn);
 }
 
 void Desktop::setDetailedTelemetry(bool on) {
@@ -612,7 +611,7 @@ QString Desktop::windowExe(int index) const {
 }
 
 int Desktop::windowDesktop(int index) const {
-    if (demo) return index % 3;
+    if (demo) return index >= 0 && index < entries.size() ? demoWindowDesktops.value(index, index % 3) : -1;
     HWND w = handles.value(index);
     if (!w || !IsWindow(w)) return -1;
     ComPtr<IVirtualDesktopManager> vdm;
@@ -625,8 +624,38 @@ int Desktop::windowDesktop(int index) const {
     return -1;
 }
 
+QVariantMap Desktop::windowDesktops() const {
+    QVariantMap result;
+    if (demo) {
+        for (int i = 0; i < entries.size(); ++i) result.insert(icon(i), windowDesktop(i));
+        return result;
+    }
+    // Read the desktop list and create the COM manager once for the whole overview.
+    const auto guids = readDesktopGuids();
+    ComPtr<IVirtualDesktopManager> vdm;
+    if (FAILED(CoCreateInstance(CLSID_VirtualDesktopManager, nullptr, CLSCTX_ALL, IID_PPV_ARGS(&vdm))))
+        return result;
+    for (int i = 0; i < handles.size(); ++i) {
+        GUID guid{};
+        int desktop = -1;
+        HWND hwnd = handles[i];
+        if (IsWindow(hwnd) && SUCCEEDED(vdm->GetWindowDesktopId(hwnd, &guid))) {
+            for (int j = 0; j < guids.size(); ++j)
+                if (IsEqualGUID(guids[j], guid)) { desktop = j; break; }
+        }
+        result.insert(icon(i), desktop);
+    }
+    return result;
+}
+
 bool Desktop::moveWindowToDesktop(int windowIndex, int desktopIndex) {
-    if (demo) return true;
+    if (demo) {
+        if (windowIndex < 0 || windowIndex >= entries.size() || desktopIndex < 0 || desktopIndex >= 3)
+            return false;
+        demoWindowDesktops.insert(windowIndex, desktopIndex);
+        emit windowsChanged();
+        return true;
+    }
     HWND w = handles.value(windowIndex);
     if (!w || !IsWindow(w)) return false;
     const auto guids = readDesktopGuids();
@@ -758,7 +787,7 @@ void Desktop::release() {
     extraBars.clear();
     pointerTimer.stop();
     qApp->removeNativeEventFilter(this);
-    for (int id : {1,2,3,4,5,6,7,9,10}) UnregisterHotKey(data.hWnd, id);
+    for (int id : {1,2,3,4,5,6,7,9,10,11}) UnregisterHotKey(data.hWnd, id);
     Shell_NotifyIconW(NIM_DELETE,&tray);
     if (tray.hIcon) DestroyIcon(tray.hIcon);
     if (registered) SHAppBarMessage(ABM_REMOVE, &data);
@@ -839,7 +868,7 @@ bool Desktop::nativeEventFilter(const QByteArray &eventType, void *message, qint
         if (m->wParam == 9) { toggleMic(); return true; }
         static const QMap<WPARAM, QString> pages{
             {1, "apps"}, {2, "notifications"}, {3, "dash"}, {4, "session"},
-            {5, "dock"}, {6, "utilities"}, {7, "capture"}, {10,"settings"}
+            {5, "dock"}, {6, "utilities"}, {7, "capture"}, {10,"settings"}, {11,"windows"}
         };
         if (pages.contains(m->wParam)) {
             emit toggle(pages.value(m->wParam));
@@ -900,11 +929,10 @@ void Desktop::refresh() {
     QList<HWND> found;
     EnumWindows(collect, reinterpret_cast<LPARAM>(&found));
 
+    const auto previousHandles = handles;
     handles.removeIf([&](HWND w) { return !found.contains(w); });
     for (auto w : found) if (!handles.contains(w)) handles.append(w);
-    tiling.update(handles, full || gameModeOn);
     HWND fg = GetForegroundWindow();
-    tiling.setFocused(fg);
     int index = int(handles.indexOf(fg));
 
     QVariantList list;
@@ -913,7 +941,7 @@ void Desktop::refresh() {
     GetWindowThreadProcessId(fg, &pid);
     if (pid == GetCurrentProcessId()) index = current < list.size() ? current : -1;
     QString title = index >= 0 ? list[index].toString() : QStringLiteral("Рабочий стол");
-    if (list != entries || index != current || title != activeTitle) {
+    if (previousHandles != handles || list != entries || index != current || title != activeTitle) {
         entries = list;
         current = index;
         activeTitle = title;
@@ -1365,6 +1393,11 @@ bool Desktop::test() {
     if (!hwnd) return false;
     Desktop bridge(true);
     if (bridge.searchEmoji("луна").isEmpty() || bridge.searchFiles("").isEmpty()) return false;
+    const auto initialDesktops = bridge.windowDesktops();
+    if (initialDesktops.size() != 3 || initialDesktops.value("2").toInt() != 1 ||
+        bridge.moveWindowToDesktop(-1, 0) || bridge.moveWindowToDesktop(1, 9) ||
+        !bridge.moveWindowToDesktop(1, 2) || bridge.windowDesktops().value("2").toInt() != 2)
+        return false;
     bridge.data.hWnd = hwnd;
     QStringList received;
     QObject::connect(&bridge, &Desktop::toggle, [&](const QString &page) { received << page; });
@@ -1402,8 +1435,4 @@ bool Desktop::lock() {
     if (LockWorkStation()) return true;
     emit notice("Не удалось заблокировать Windows. Нажмите Win+L");
     return false;
-}
-void Desktop::tile(bool undo) {
-    if (undo) { tiling.setEnabled(false); tiling.restore(); }
-    else tiling.once();
 }

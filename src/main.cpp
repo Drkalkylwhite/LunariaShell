@@ -88,7 +88,7 @@ int main(int argc, char **argv) {
     SetUnhandledExceptionFilter(crashRestoreFilter);
     QGuiApplication app(argc, argv);
     app.setApplicationName("CaelestiaWin");
-    app.setApplicationVersion("0.7.2");
+    app.setApplicationVersion("0.7.3");
     const auto args = app.arguments();
     const bool workspaceTest = args.contains("--workspace-transition-test");
     const bool workspaceLiveTest = args.contains("--workspace-transition-live-test");
@@ -153,11 +153,10 @@ int main(int argc, char **argv) {
         return app.exec();
     }
     if (args.contains("--layout-test")) {
-        const bool tOk = Tiling::test();
         const bool dOk = Desktop::test();
         const bool sOk = Services::test();
-        qInfo() << "Layout test:" << "tiling" << tOk << "desktop" << dOk << "services" << sOk;
-        return (tOk && dOk && sOk) ? 0 : 13;
+        qInfo() << "Layout test:" << "desktop" << dOk << "services" << sOk;
+        return (dOk && sOk) ? 0 : 13;
     }
     Radios radios(preview || smoke);
     Tray tray(preview);
@@ -233,7 +232,6 @@ int main(int argc, char **argv) {
     engine.rootContext()->setContextProperty("services",&services);
     engine.rootContext()->setContextProperty("systemBridge", &desktop);
     engine.rootContext()->setContextProperty("captureBridge", &capture);
-    engine.rootContext()->setContextProperty("tiler", &desktop.tiling);
     engine.rootContext()->setContextProperty("trayBridge", &tray);
     engine.rootContext()->setContextProperty("winKeys", &winKeys);
     engine.rootContext()->setContextProperty("inbox", &inbox);
@@ -446,6 +444,32 @@ int main(int argc, char **argv) {
                     return app.exit(10);
                 if (preview) {
                     const auto name = sequence[step-1];
+                    if (name=="windows") {
+                        auto overview=panel->findChild<QObject *>("windowOverview");
+                        if (!overview) return app.exit(60);
+                        auto check=[&](QString text,int slot) {
+                            overview->setProperty("query",text);
+                            return overview->property("selectedSlot").toInt()==slot;
+                        };
+                        if (!check("  НОТ  блок ",2) || !check("missing-window",-1) ||
+                            !check("провод",0) || !check("о",0)) return app.exit(61);
+                        if (!QMetaObject::invokeMethod(overview,"choose",Q_ARG(QVariant,QVariant(1))) ||
+                            overview->property("selectedSlot").toInt()!=2) return app.exit(62);
+                        overview->setProperty("query",QString());
+                        overview->setProperty("deskFilter",1);
+                        if (overview->property("selectedSlot").toInt()!=1) return app.exit(64);
+                        overview->setProperty("deskFilter",2);
+                        if (!check("блок",2) || !check("параметры",-1)) return app.exit(65);
+                        overview->setProperty("deskFilter",0);
+                        overview->setProperty("query",QString("параметры"));
+                        if (!desktop.moveWindowToDesktop(1,2)) return app.exit(66);
+                        overview->setProperty("deskFilter",2);
+                        if (overview->property("selectedSlot").toInt()!=1) return app.exit(67);
+                        if (!desktop.moveWindowToDesktop(1,1)) return app.exit(68);
+                        overview->setProperty("deskFilter",0);
+                        overview->setProperty("query",QString());
+                        qInfo() << "Window overview desktop filters and transfer refresh passed";
+                    }
                     if (sections.contains(name)) {
                         auto view=panel->findChild<QObject *>("settingsView");
                         if (!view || view->property("current").toInt()!=sections.indexOf(name)) return app.exit(30);

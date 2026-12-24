@@ -130,12 +130,6 @@ Item {
             }
             Action {
                 width: (parent.width - 8) / 2; height: 44; base: theme.card
-                chosen: tiler.enabled
-                glyph: "auto_awesome_mosaic"; caption: "Автотайлинг"
-                onClicked: tiler.enabled = !tiler.enabled
-            }
-            Action {
-                width: (parent.width - 8) / 2; height: 44; base: theme.card
                 glyph: "nightlight"; caption: "Ночной свет"; ink: theme.tertiary
                 onClicked: { panel.hide(); systemBridge.settings("nightlight") }
             }

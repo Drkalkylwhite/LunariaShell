@@ -2,98 +2,166 @@ import QtQuick
 
 Item {
     id: view
-    property int revision: 0
-    property int tabMode: bar.windowTabMode // 0=Overview thumbnails, 1=List, 2=Rules
+    property int tabMode: Math.min(1, bar.windowTabMode) // 0=Overview thumbnails, 1=List
     onTabModeChanged: bar.windowTabMode = tabMode
-    property int thumbRev: 0
-    onVisibleChanged: if (visible) thumbRev++
-    Connections {
-        target: tiler
-        function onChanged() { view.revision++ }
+    objectName: "windowOverview"
+    property alias query: search.text
+    property int deskFilter: 0 // 0=All, 1=Current, 2=Other
+    readonly property int currentDesktop: services.state.current ?? -1
+    property var desktopSnapshot: ({})
+    function refreshDesktops() {
+        const next = systemBridge.windowDesktops()
+        if (JSON.stringify(next) !== JSON.stringify(desktopSnapshot))
+            desktopSnapshot = next
     }
+    function desktopOf(handle) { return desktopSnapshot[handle] ?? -1 }
+    function desktopLabel(handle) {
+        const desktop = desktopOf(handle)
+        return desktop >= 0 ? "Стол " + (desktop + 1) : "Стол неизвестен"
+    }
+    Timer {
+        interval: 1200; repeat: true
+        running: view.visible && panel.visible && panel.page === "windows"
+        onTriggered: view.refreshDesktops()
+    }
+    Connections {
+        target: systemBridge
+        function onWindowsChanged() { if (view.visible && panel.visible) view.refreshDesktops() }
+    }
+    onCurrentDesktopChanged: if (visible && panel.visible) refreshDesktops()
+    onDeskFilterChanged: selectedHandle = ""
+    readonly property var matches: {
+        const words = query.toLowerCase().trim().split(/\s+/)
+        return Array.from(systemBridge.windows, (title, slot) => ({
+            title, slot, handle: systemBridge.icon(slot)
+        })).filter(row => {
+            const desktop = desktopOf(row.handle)
+            const desktopMatch = deskFilter === 0 || (currentDesktop >= 0 &&
+                (deskFilter === 1 ? desktop === currentDesktop : desktop >= 0 && desktop !== currentDesktop))
+            return desktopMatch && words.every(word => row.title.toLowerCase().includes(word))
+        })
+    }
+    property string selectedHandle: ""
+    readonly property int cursor: {
+        const chosen = matches.findIndex(row => row.handle === selectedHandle)
+        if (chosen >= 0) return chosen
+        const active = matches.findIndex(row => row.slot === systemBridge.selected)
+        return active >= 0 ? active : matches.length ? 0 : -1
+    }
+    readonly property int selectedSlot: matches[cursor]?.slot ?? -1
+    property int thumbRev: 0
+    property string feedback: ""
+    property bool failed: false
+    Timer { id: clearFeedback; interval: 3500; onTriggered: view.feedback = "" }
+    function choose(delta) {
+        if (!matches.length) return
+        const target = Math.max(0, Math.min(matches.length-1, cursor+delta))
+        selectedHandle = matches[target].handle
+    }
+    function activateWindow(item) {
+        if (!item || systemBridge.icon(item.slot) !== item.handle) return
+        systemBridge.activate(item.slot)
+        panel.hide()
+    }
+    function transfer(item, desktop) {
+        selectedHandle = item.handle
+        failed = systemBridge.icon(item.slot) !== item.handle ||
+                 !systemBridge.moveWindowToDesktop(item.slot, desktop)
+        if (!failed) refreshDesktops()
+        feedback = failed ? "Windows не разрешила перенос. Попробуйте Win+Tab" :
+                   "Окно перенесено на стол " + (desktop+1)
+        clearFeedback.restart()
+    }
+    onQueryChanged: { selectedHandle = ""; feedback = "" }
+    Component.onCompleted: { refreshDesktops(); search.forceActiveFocus() }
+    onVisibleChanged: if (visible) { refreshDesktops(); thumbRev++ }
     Column {
         id: headerCol
         x: 18; y: 16; width: parent.width - 36; spacing: 8
-        Row {
-            width: parent.width; spacing: 6
+        Action {
+            width: parent.width; glyph: "desktop_windows"; caption: "Рабочие столы"; base: theme.card
+            onClicked: { panel.hide(); services.shortcut("tasks") }
+        }
+        Rectangle {
+            width: parent.width; height: 44; radius: 22; color: theme.card
+            border.width: 1
+            border.color: search.activeFocus ? Qt.alpha(theme.primary,0.65) : theme.hover
+            Icon { x: 14; anchors.verticalCenter: parent.verticalCenter; text: "search" }
+            TextInput {
+                id: search
+                x: 46; width: parent.width-100; anchors.verticalCenter: parent.verticalCenter
+                color: theme.text; font.pixelSize: 15; clip: true; selectByMouse: true
+                Label { visible: !search.text && !search.preeditText; text: "Поиск по заголовку окна"; color: theme.dim }
+                Keys.onUpPressed: view.choose(view.tabMode ? -1 : -2)
+                Keys.onDownPressed: view.choose(view.tabMode ? 1 : 2)
+                Keys.onLeftPressed: event => { if (!text) view.choose(-1); else event.accepted=false }
+                Keys.onRightPressed: event => { if (!text) view.choose(1); else event.accepted=false }
+                Keys.onTabPressed: view.tabMode = 1-view.tabMode
+                onAccepted: view.activateWindow(view.matches[view.cursor])
+            }
             Action {
-                width: parent.width - 134; glyph: "auto_awesome_mosaic"
-                caption: tiler.enabled ? "Автотайлинг вкл." : "Автотайлинг выкл."
-                chosen: tiler.enabled; base: theme.card
-                onClicked: tiler.enabled = !tiler.enabled
-            }
-            Action { width: 128; glyph: "desktop_windows"; caption: "Столы"; base: theme.card; onClicked: { panel.hide(); services.shortcut("tasks") } }
-        }
-        // 5 Hyprland-style tiling layouts
-        Row {
-            width: parent.width; spacing: 4
-            Repeater {
-                model: [
-                    { name: "Главное", icon: "view_quilt" },
-                    { name: "Сетка", icon: "grid_view" },
-                    { name: "Колонки", icon: "view_column" },
-                    { name: "Спираль", icon: "dashboard_customize" },
-                    { name: "Монокль", icon: "crop_square" }
-                ]
-                Action {
-                    required property int index
-                    required property var modelData
-                    width: (parent.width - 16) / 5; height: 34; base: theme.card
-                    chosen: tiler.layout === index
-                    glyph: modelData.icon; hint: modelData.name
-                    onClicked: tiler.layout = index
-                }
+                x: parent.width-42; y: 3; visible: !!search.text; glyph: "close"; hint: "Очистить поиск"
+                onClicked: { search.clear(); search.forceActiveFocus() }
             }
         }
-        // Gap, Master ratio resize, Apply/Restore
-        Row {
-            width: parent.width; spacing: 5
-            Action { width: 32; height: 32; glyph: "remove"; base: theme.card; hint: "Уменьшить отступ"; onClicked: tiler.gap = Math.max(0, tiler.gap - 2) }
-            Label { width: 42; height: 32; text: tiler.gap + "px"; font.pixelSize: 12; horizontalAlignment: Text.AlignHCenter }
-            Action { width: 32; height: 32; glyph: "add"; base: theme.card; hint: "Увеличить отступ"; onClicked: tiler.gap = Math.min(32, tiler.gap + 2) }
-            Action { width: 32; height: 32; glyph: "chevron_left"; base: theme.card; hint: "Уменьшить главную зону"; onClicked: tiler.adjustMasterRatio(-0.05) }
-            Label { width: 38; height: 32; text: Math.round((tiler.masterRatio || 0.55) * 100) + "%"; font.pixelSize: 12; color: theme.primary; horizontalAlignment: Text.AlignHCenter }
-            Action { width: 32; height: 32; glyph: "chevron_right"; base: theme.card; hint: "Увеличить главную зону"; onClicked: tiler.adjustMasterRatio(0.05) }
-            Action { height: 32; caption: "Прим."; base: theme.card; hint: "Применить раскладку"; onClicked: systemBridge.tile(false) }
-            Action { height: 32; caption: "Сброс"; base: theme.card; hint: "Вернуть позиции окон"; onClicked: systemBridge.tile(true) }
-        }
-        // View mode switcher: Overview Thumbnails / List / App Rules
         Row {
             width: parent.width; spacing: 6
             Repeater {
                 model: [
                     { label: "Обзор", icon: "view_module" },
-                    { label: "Список", icon: "view_list" },
-                    { label: "Правила (" + tiler.rules.length + ")", icon: "rule" }
+                    { label: "Список", icon: "view_list" }
                 ]
                 Action {
                     required property int index
                     required property var modelData
-                    width: (parent.width - 12) / 3; height: 34; base: theme.card
+                    width: (parent.width - 6) / 2; height: 34; base: theme.card
                     chosen: view.tabMode === index
                     glyph: modelData.icon; caption: modelData.label
-                    onClicked: { view.tabMode = index; if (index === 0) view.thumbRev++ }
+                    onClicked: { view.tabMode = index; search.forceActiveFocus(); if (index === 0) view.thumbRev++ }
+                }
+            }
+        }
+        Row {
+            width: parent.width; spacing: 6
+            Repeater {
+                model: ["Все столы", "Этот стол", "Другие"]
+                Action {
+                    required property int index
+                    required property string modelData
+                    width: (parent.width - 12) / 3; height: 32; base: theme.card
+                    chosen: view.deskFilter === index
+                    caption: modelData
+                    enabled: index === 0 || view.currentDesktop >= 0
+                    onClicked: { view.deskFilter = index; search.forceActiveFocus() }
                 }
             }
         }
     }
 
-    // Tab 0: Window Overview Grid with live thumbnails + virtual desktop move + float toggle
+    Label {
+        id: status
+        x:18; width:parent.width-36; y:headerCol.y+headerCol.height+8; height:20
+        text: view.feedback || ("Окон " + view.matches.length + " из " + systemBridge.windows.length + "    ·    Tab  сменить вид    ·    Enter  открыть")
+        color: view.feedback ? (view.failed ? theme.danger : theme.primary) : theme.dim
+        font.pixelSize: 13
+    }
+
+    // Tab 0: Window Overview Grid with live thumbnails
     GridView {
         id: overviewGrid
         visible: view.tabMode === 0
-        anchors { left: parent.left; right: parent.right; top: headerCol.bottom; bottom: parent.bottom; margins: 16; topMargin: 10 }
+        anchors { left: parent.left; right: parent.right; top: status.bottom; bottom: parent.bottom; margins: 16; topMargin: 10 }
         clip: true
         cellWidth: Math.floor(width / 2)
         cellHeight: 146
-        model: systemBridge.windows
-        Label { visible: !overviewGrid.count; text: "Нет открытых окон"; color: theme.dim; anchors.centerIn: parent }
+        model: view.matches
+        currentIndex: view.cursor
+        Label { visible: !overviewGrid.count; text: view.query.trim() || view.deskFilter ? "Нет совпадений" : "Нет открытых окон"; color: theme.dim; anchors.centerIn: parent }
         delegate: Item {
             required property int index
             required property var modelData
             width: overviewGrid.cellWidth; height: overviewGrid.cellHeight
-            readonly property bool isFloating: { view.revision; modelData; return systemBridge.floating(index) }
-            readonly property bool isSelected: index === systemBridge.selected
+            readonly property bool isSelected: index === view.cursor
             Rectangle {
                 anchors.fill: parent; anchors.margins: 4; radius: 18
                 color: isSelected ? Qt.alpha(theme.primary, 0.22) : ovHover.containsMouse ? theme.hover : theme.card
@@ -102,136 +170,71 @@ Item {
                 clip: true
                 Image {
                     x: 8; y: 8; width: parent.width - 16; height: 86
-                    source: view.visible && view.tabMode === 0 ? ("image://windows/thumb/" + systemBridge.icon(index) + "?" + view.thumbRev) : ""
+                    source: view.visible && view.tabMode === 0 ? ("image://windows/thumb/" + modelData.handle + "?" + view.thumbRev) : ""
                     fillMode: Image.PreserveAspectFit; asynchronous: true; smooth: true
                 }
                 MouseArea {
                     id: ovHover; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                    onClicked: { panel.hide(); systemBridge.activate(index) }
+                    onClicked: view.activateWindow(modelData)
                 }
                 Row {
                     x: 8; y: 98; width: parent.width - 16; height: 34; spacing: 4
-                    Image { width: 18; height: 18; anchors.verticalCenter: parent.verticalCenter; source: "image://windows/" + systemBridge.icon(index); asynchronous: true }
+                    Image { width: 18; height: 18; anchors.verticalCenter: parent.verticalCenter; source: "image://windows/" + modelData.handle; asynchronous: true }
                     Label {
-                        width: parent.width - 78; anchors.verticalCenter: parent.verticalCenter
-                        text: modelData; font.pixelSize: 12; color: isSelected ? theme.primary : theme.text
+                        width: parent.width - 24; anchors.verticalCenter: parent.verticalCenter
+                        text: modelData.title; font.pixelSize: 12; color: isSelected ? theme.primary : theme.text
                     }
-                    Action {
-                        width: 26; height: 26; glyph: "vertical_align_top"; base: theme.hover
-                        hint: "Сделать главным"; onClicked: systemBridge.promoteMaster(index)
-                    }
-                    Action {
-                        width: 26; height: 26; chosen: isFloating
-                        glyph: isFloating ? "picture_in_picture" : "grid_view"
-                        ink: theme.secondary; base: theme.hover; hint: "Плавающее окно"
-                        onClicked: systemBridge.toggleFloat(index)
-                    }
+                }
+                Label {
+                    x: 8; y: 8; height: 19; width: Math.min(115, implicitWidth + 12)
+                    horizontalAlignment: Text.AlignHCenter; color: theme.text; font.pixelSize: 10
+                    text: view.desktopLabel(modelData.handle)
+                    Rectangle { anchors.fill: parent; radius: 8; color: theme.card; z: -1 }
                 }
             }
         }
     }
 
-    // Tab 1: Detailed Window List with Move-to-Desktop & Always-Float Rule button
+    // Tab 1: Detailed Window List with native Move-to-Desktop
     ListView {
         id: openWindows
         visible: view.tabMode === 1
-        anchors { left: parent.left; right: parent.right; top: headerCol.bottom; bottom: parent.bottom; margins: 16; topMargin: 10 }
-        clip: true; spacing: 6; model: systemBridge.windows
+        anchors { left: parent.left; right: parent.right; top: status.bottom; bottom: parent.bottom; margins: 16; topMargin: 10 }
+        clip: true; spacing: 6; model: view.matches
+        currentIndex: view.cursor
         displaced: Transition { Motion { properties: "y"; kind: Motion.Standard } }
-        Label { visible: !openWindows.count; text: "Нет открытых окон"; color: theme.dim; anchors.centerIn: parent }
+        Label { visible: !openWindows.count; text: view.query.trim() || view.deskFilter ? "Нет совпадений" : "Нет открытых окон"; color: theme.dim; anchors.centerIn: parent }
         delegate: Rectangle {
             id: row
             required property int index
             required property var modelData
             width: openWindows.width; height: 74; radius: 20
-            readonly property bool isFloating: { view.revision; modelData; return systemBridge.floating(index) }
-            readonly property int deskCount: Math.min(5, Math.max(1, services.state.count || 1))
-            color: index === systemBridge.selected ? Qt.alpha(theme.primary, 0.22) : hover.containsMouse ? theme.hover : theme.card
-            border.width: index === systemBridge.selected ? 1.5 : 0
+            readonly property int deskCount: Math.max(1, services.state.count || 1)
+            color: index === view.cursor ? Qt.alpha(theme.primary, 0.22) : hover.containsMouse ? theme.hover : theme.card
+            border.width: index === view.cursor ? 1.5 : 0
             border.color: theme.primary
-            MouseArea { id: hover; hoverEnabled: true; anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { panel.hide(); systemBridge.activate(index) } }
-            Image { x: 12; y: 12; width: 24; height: 24; source: "image://windows/" + systemBridge.icon(index); asynchronous: true }
+            MouseArea { id: hover; hoverEnabled: true; anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: view.activateWindow(modelData) }
+            Image { x: 12; y: 12; width: 24; height: 24; source: "image://windows/" + modelData.handle; asynchronous: true }
             Label {
-                x: 44; y: 12; width: parent.width - 154; height: 24
+                x: 44; y: 12; width: parent.width - 56; height: 24
                 font.pixelSize: 13; font.weight: Font.DemiBold
-                color: index === systemBridge.selected ? theme.primary : theme.text
-                text: modelData
+                color: index === view.cursor ? theme.primary : theme.text
+                text: modelData.title
             }
-            Row {
-                anchors.right: parent.right; anchors.rightMargin: 8; y: 8; spacing: 4
-                Action {
-                    width: 30; height: 30; glyph: "vertical_align_top"; base: theme.hover
-                    hint: "На главную позицию"; onClicked: systemBridge.promoteMaster(index)
-                }
-                Action {
-                    width: 30; height: 30; glyph: "rule"; base: theme.hover; ink: theme.tertiary
-                    hint: "Всегда плавающее для этого приложения"
-                    onClicked: {
-                        const exe = systemBridge.windowExe(index) || modelData
-                        tiler.addRule(exe, "float")
-                        bar.addEvent("Правило: " + exe + " → плавающее")
-                    }
-                }
-                Action {
-                    width: 30; height: 30; chosen: row.isFloating
-                    glyph: row.isFloating ? "picture_in_picture" : "grid_view"
-                    ink: theme.secondary; base: theme.hover; hint: "Плавающее окно"
-                    onClicked: systemBridge.toggleFloat(index)
-                }
-            }
-            // Move window to virtual desktop 1..N
-            Row {
-                x: 44; y: 42; spacing: 4
-                Label { text: "Стол:"; font.pixelSize: 11; color: theme.dim; height: 24 }
-                Repeater {
-                    model: row.deskCount
-                    Action {
-                        required property int index
-                        width: 24; height: 24; base: theme.hover
-                        caption: String(index + 1)
-                        hint: "Переместить на стол " + (index + 1)
-                        onClicked: systemBridge.moveWindowToDesktop(row.index, index)
-                    }
-                }
-            }
-        }
-    }
-
-    // Tab 2: Per-app Window Rules editor
-    Item {
-        visible: view.tabMode === 2
-        anchors { left: parent.left; right: parent.right; top: headerCol.bottom; bottom: parent.bottom; margins: 16; topMargin: 10 }
-        Rectangle {
-            id: ruleInputBox
-            width: parent.width; height: 42; radius: 21; color: theme.card
-            TextInput {
-                id: ruleInput
-                x: 16; width: parent.width - 118; anchors.verticalCenter: parent.verticalCenter
-                color: theme.text; font.pixelSize: 14; clip: true; selectByMouse: true
-                Label { visible: !ruleInput.text; text: "Имя .exe или заголовка (напр. Calc)"; color: theme.dim; font.pixelSize: 13 }
-                onAccepted: if (text.trim()) { tiler.addRule(text.trim(), "float"); clear() }
-            }
-            Action {
-                anchors.right: parent.right; anchors.rightMargin: 4; anchors.verticalCenter: parent.verticalCenter
-                height: 34; caption: "Float"; chosen: true
-                onClicked: if (ruleInput.text.trim()) { tiler.addRule(ruleInput.text.trim(), "float"); ruleInput.clear() }
-            }
-        }
-        ListView {
-            anchors { left: parent.left; right: parent.right; top: ruleInputBox.bottom; bottom: parent.bottom; topMargin: 8 }
-            clip: true; spacing: 6
-            model: tiler.rules
-            Label { visible: !parent.count; anchors.centerIn: parent; color: theme.dim; text: "Нет правил для приложений" }
-            delegate: Rectangle {
-                required property var modelData
-                width: ListView.view.width; height: 46; radius: 16; color: theme.card
-                Icon { x: 14; anchors.verticalCenter: parent.verticalCenter; text: "picture_in_picture"; color: theme.secondary; font.pixelSize: 18 }
-                Label { x: 42; width: parent.width - 120; anchors.verticalCenter: parent.verticalCenter; text: modelData.match; font.pixelSize: 14 }
-                Label { anchors.right: delBtn.left; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; text: modelData.action; font.pixelSize: 12; color: theme.dim }
-                Action {
-                    id: delBtn; anchors.right: parent.right; anchors.rightMargin: 6; anchors.verticalCenter: parent.verticalCenter
-                    width: 32; height: 32; glyph: "delete"; ink: theme.danger
-                    onClicked: tiler.removeRule(modelData.match)
+            readonly property int desktop: view.desktopOf(modelData.handle)
+            Label { x:44; y:41; height:26; text:row.desktop < 0 ? "Стол ?" : "Стол"; color:theme.dim; font.pixelSize:12 }
+            ListView {
+                x:84; y:39; width:parent.width-96; height:30
+                clip:true; orientation:ListView.Horizontal; spacing:4
+                model:row.deskCount
+                currentIndex:row.desktop
+                delegate:Action {
+                    required property int index
+                    width:32; height:28; base:theme.hover
+                    chosen:index===row.desktop
+                    caption:String(index+1)
+                    hint:chosen ? "Текущий стол" : "Переместить на стол " + (index+1)
+                    onClicked: if (!chosen) view.transfer(row.modelData,index)
                 }
             }
         }
